@@ -6,7 +6,8 @@
  *
  * module_start only spawns the worker. The worker reads the on-disk catalog,
  * publishes a PIC1 still for each PNG app, publishes the Games-column XML
- * once, and exits. A row click does nothing. JPEG rows stay plain entries.
+ * once, and exits. Highlighting a PNG row shows that still. A click does
+ * nothing. JPEG rows stay plain entries.
  * module_stop drops the flash redirect.
  */
 
@@ -1323,6 +1324,15 @@ static int ml_write_view(s32 fd, const ml_host_t *host)
         u32 used = 0;
 
         if (g_apps[i].name[0] == '\0') continue;
+        if (ml_title_id_ok(g_apps[i].title_id)) {
+            /* Game entry: the highlight reads PIC1. A click does nothing. */
+            if (ml_write_str(fd, "<Query class=\"type:x-xmb/folder-pixmap\" key=\"") != 0) return -1;
+            if (ml_write_str(fd, g_apps[i].title_id) != 0) return -1;
+            if (ml_write_str(fd, "\" src=\"xcb://localhost/query?table=MMS_MEDIA_TYPE_HDD&amp;cond=Ae+Game:Game.titleId ") != 0) return -1;
+            if (ml_write_str(fd, g_apps[i].title_id) != 0) return -1;
+            if (ml_write_str(fd, "\"/>\n") != 0) return -1;
+            continue;
+        }
         key[0] = '\0';
         if (ml_append_u32(key, sizeof(key), &used, (u32)i) != 0) return -1;
         /* No module name and no module action: a click does nothing. */
