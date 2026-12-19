@@ -14,8 +14,8 @@
 #include "ui.h"
 #include "uuid.h"
 
-#define XMB_USRDIR       "/dev_hdd0/game/MNLT00001/USRDIR"
-#define XMB_ROOT         "/dev_hdd0/game/MNLT00001/USRDIR/xmb"
+#define XMB_USRDIR       "/dev_hdd0/game/MNLTENH01/USRDIR"
+#define XMB_ROOT         "/dev_hdd0/game/MNLTENH01/USRDIR/xmb"
 #define XMB_HOSTS_INI    XMB_ROOT "/hosts.ini"
 #define XMB_LAUNCH_INI   XMB_ROOT "/launch.ini"
 

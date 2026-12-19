@@ -580,8 +580,8 @@ cleanup:
     return result;
 }
 
-#define USRDIR_BASE_PATH "/dev_hdd0/game/MNLT00001/USRDIR"
-#define CERTS_BASE_PATH  "/dev_hdd0/game/MNLT00001/USRDIR/certs"
+#define USRDIR_BASE_PATH "/dev_hdd0/game/MNLTENH01/USRDIR"
+#define CERTS_BASE_PATH  "/dev_hdd0/game/MNLTENH01/USRDIR/certs"
 
 /** Sanitize a host IP or hostname into a filesystem-safe directory identifier. */
 int hv_build_host_id(const char *address, char *host_id, size_t host_id_size) {

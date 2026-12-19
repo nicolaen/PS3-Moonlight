@@ -1,6 +1,6 @@
 /*
  * VSH plugin loaded by hand from
- * /dev_hdd0/game/MNLT00001/USRDIR/moonlight_xmb.sprx
+ * /dev_hdd0/game/MNLTENH01/USRDIR/moonlight_xmb.sprx
  * (webMAN MOD). Nothing here registers the plugin or writes boot_plugins.txt.
  *
  * module_start only spawns the worker. The worker reads the on-disk catalog,
@@ -28,11 +28,11 @@
 #endif
 
 #define ML_CATEGORY_FLASH "/dev_flash/vsh/resource/explore/xmb/category_game.xml"
-#define ML_CATEGORY_DST   "/dev_hdd0/game/MNLT00001/USRDIR/xmb/category_game.moonlight.xml"
-#define ML_XMB_ROOT       "/dev_hdd0/game/MNLT00001/USRDIR/xmb"
+#define ML_CATEGORY_DST   "/dev_hdd0/game/MNLTENH01/USRDIR/xmb/category_game.moonlight.xml"
+#define ML_XMB_ROOT       "/dev_hdd0/game/MNLTENH01/USRDIR/xmb"
 #define ML_HOSTS_INI      ML_XMB_ROOT "/hosts.ini"
 #define ML_MOONLIGHT_XML  "/dev_hdd0/xmlhost/game_plugin/moonlight.xml"
-#define ML_LAUNCH_SELF    "/dev_hdd0/game/MNLT00001/USRDIR/xmb_launch.self"
+#define ML_LAUNCH_SELF    "/dev_hdd0/game/MNLTENH01/USRDIR/xmb_launch.self"
 #define ML_GAMEEXIT       "category_game.xml#seg_gameexit"
 #define ML_SYSCALL8_MAP_PATH 0x7964ULL
 /* Larger number is a lower LV2 priority. Stay under the XMB's own work. */
@@ -1576,8 +1576,8 @@ static int ml_install_category(int nhosts)
     if (ml_find_forward(g_category, query_at, attr_open, "</Attributes>", &attr_close) != 0) return -1;
     if (attr_close >= query_at) return -1;
 
-    ml_mkdir("/dev_hdd0/game/MNLT00001");
-    ml_mkdir("/dev_hdd0/game/MNLT00001/USRDIR");
+    ml_mkdir("/dev_hdd0/game/MNLTENH01");
+    ml_mkdir("/dev_hdd0/game/MNLTENH01/USRDIR");
     ml_mkdir(ML_XMB_ROOT);
     if (ml_with_suffix(temp, sizeof(temp), ML_CATEGORY_DST, ".tmp") != 0) return -1;
     if (sysLv2FsOpen(temp, SYS_O_WRONLY | SYS_O_CREAT | SYS_O_TRUNC, &fd, 0666, NULL, 0) != 0) {

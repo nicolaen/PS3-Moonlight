@@ -23,9 +23,9 @@ __asm__(
 );
 
 #define XL_TARGET_INI "/app_home/target.ini"
-#define XL_LAUNCH_INI "/dev_hdd0/game/MNLT00001/USRDIR/xmb/launch.ini"
-#define XL_MOONLIGHT   "/dev_hdd0/game/MNLT00001/USRDIR/EBOOT.BIN"
-#define XL_XMB_DIR     "/dev_hdd0/game/MNLT00001/USRDIR/xmb"
+#define XL_LAUNCH_INI "/dev_hdd0/game/MNLTENH01/USRDIR/xmb/launch.ini"
+#define XL_MOONLIGHT   "/dev_hdd0/game/MNLTENH01/USRDIR/EBOOT.BIN"
+#define XL_XMB_DIR     "/dev_hdd0/game/MNLTENH01/USRDIR/xmb"
 
 SYS_PROCESS_PARAM(1001, 0x100000);
 

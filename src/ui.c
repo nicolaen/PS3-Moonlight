@@ -24,8 +24,8 @@
 #include "audio.h"
 #include "net_logger.h"
 
-#define CONFIG_DIR  "/dev_hdd0/game/MNLT00001/USRDIR"
-#define CONFIG_PATH "/dev_hdd0/game/MNLT00001/USRDIR/config.ini"
+#define CONFIG_DIR  "/dev_hdd0/game/MNLTENH01/USRDIR"
+#define CONFIG_PATH "/dev_hdd0/game/MNLTENH01/USRDIR/config.ini"
 
 static sys_ppu_thread_t ui_thread;
 static int ui_thread_started = 0;
@@ -545,7 +545,7 @@ void ui_save_settings(void) {
     
     static int dirs_created = 0;
     if (!dirs_created) {
-        mkdir("/dev_hdd0/game/MNLT00001", 0700);
+        mkdir("/dev_hdd0/game/MNLTENH01", 0700);
         mkdir(CONFIG_DIR, 0700);
         dirs_created = 1;
     }
@@ -1762,7 +1762,7 @@ static void ui_loop(void *arg) {
                 // Title inside #3F51B5 header bar
                 SetFontSize(SF(26), SF(26));
                 SetFontColor(0xffffffff, 0);
-                DrawString(UX(40), UY(18), "Moonlight PS3");
+                DrawString(UX(40), UY(18), "Moonlight Enhanced");
                 
                 // Non-interactive Active Host status banner (#181818 card + #3F51B5 left accent)
                 float card_x0 = UX(60);
@@ -1866,7 +1866,7 @@ static void ui_loop(void *arg) {
                 // Title inside #3F51B5 header bar
                 SetFontSize(SF(26), SF(26));
                 SetFontColor(0xffffffff, 0);
-                DrawString(UX(40), UY(18), "Moonlight PS3  -  Manage Hosts");
+                DrawString(UX(40), UY(18), "Moonlight Enhanced  -  Manage Hosts");
 
                 // Subtitle & count
                 SetFontSize(SF(22), SF(22));
@@ -1936,7 +1936,7 @@ static void ui_loop(void *arg) {
                 // Title inside #3F51B5 header bar
                 SetFontSize(SF(26), SF(26));
                 SetFontColor(0xffffffff, 0);
-                DrawString(UX(40), UY(18), "Moonlight PS3  -  Stream Settings");
+                DrawString(UX(40), UY(18), "Moonlight Enhanced  -  Stream Settings");
 
                 // Row 0: Target FPS
                 SetFontSize(SF(19), SF(19));
@@ -2017,7 +2017,7 @@ static void ui_loop(void *arg) {
                 // Title inside #3F51B5 header bar
                 SetFontSize(SF(26), SF(26));
                 SetFontColor(0xffffffff, 0);
-                DrawString(UX(40), UY(18), "Moonlight PS3  -  Device Pairing");
+                DrawString(UX(40), UY(18), "Moonlight Enhanced  -  Device Pairing");
 
                 if (pairing_pin_str[0] != '\0') {
                     // Heading
@@ -2081,7 +2081,7 @@ static void ui_loop(void *arg) {
                 // Title inside #3F51B5 header bar
                 SetFontSize(SF(26), SF(26));
                 SetFontColor(0xffffffff, 0);
-                DrawString(UX(40), UY(18), "Moonlight PS3  -  Host Applications");
+                DrawString(UX(40), UY(18), "Moonlight Enhanced  -  Host Applications");
 
                 // Subtitle
                 SetFontSize(SF(22), SF(22));

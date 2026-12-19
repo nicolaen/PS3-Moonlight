@@ -7,8 +7,8 @@
 export PS3DEV	?= $(CURDIR)/ps3dev
 export PSL1GHT	?= $(PS3DEV)
 
-TITLE		:= Moonlight PS3
-APPID		:= MNLT00001
+TITLE		:= Moonlight Enhanced
+APPID		:= MNLTENH01
 CONTENTID	:= UP0001-$(APPID)_00-0000000000000000
 ICON0		:= ICON0.PNG
 SFOXML		:= sfo.xml
