@@ -1,13 +1,12 @@
 /*
  * VSH plugin loaded by hand from
  * /dev_hdd0/game/MNLT00001/USRDIR/moonlight_xmb.sprx
- * (webMAN MOD). Nothing here registers the plugin, writes boot_plugins.txt,
- * writes launch.ini, or boots MNLT00001.
+ * (webMAN MOD). Nothing here registers the plugin or writes boot_plugins.txt.
  *
  * module_start only spawns the worker. The worker reads the on-disk catalog,
- * publishes a PIC1 still for each PNG app, publishes the Games-column XML
- * once, and exits. Highlighting a PNG row shows that still. A click does
- * nothing. JPEG rows stay plain entries.
+ * publishes a game entry for each app, and publishes the Games-column XML
+ * once. Choosing an entry starts that entry's copy of the launch stub.
+ * PNG entries keep a PIC1 still. Other entries have no still.
  * module_stop drops the flash redirect.
  */
 
@@ -33,6 +32,7 @@
 #define ML_XMB_ROOT       "/dev_hdd0/game/MNLT00001/USRDIR/xmb"
 #define ML_HOSTS_INI      ML_XMB_ROOT "/hosts.ini"
 #define ML_MOONLIGHT_XML  "/dev_hdd0/xmlhost/game_plugin/moonlight.xml"
+#define ML_LAUNCH_SELF    "/dev_hdd0/game/MNLT00001/USRDIR/xmb_launch.self"
 #define ML_GAMEEXIT       "category_game.xml#seg_gameexit"
 #define ML_SYSCALL8_MAP_PATH 0x7964ULL
 /* Larger number is a lower LV2 priority. Stay under the XMB's own work. */
@@ -62,6 +62,7 @@ static char g_thread_name[] = "moonlight_xmb";
 typedef struct {
     char id[ML_ID_LEN];
     char name[ML_NAME_LEN];
+    char address[64];
 } ml_host_t;
 
 typedef struct {
@@ -554,6 +555,21 @@ static int ml_host_file(char *dst, u32 cap, const char *host_id, const char *lea
     return 0;
 }
 
+/* Reject rather than truncate: the launch file keeps at most 63 address bytes. */
+static int ml_take_address(char *dst, u32 cap, const char *src)
+{
+    u32 n = 0;
+
+    if (!src || cap < 2) return -1;
+    for (; src[n] != '\0'; n++) {
+        if ((unsigned char)src[n] < 0x20) return -1;
+        if (n + 1 >= cap) return -1;
+    }
+    if (n == 0) return -1;
+    memcpy(dst, src, n + 1);
+    return 0;
+}
+
 static void ml_load_host_name(ml_host_t *host)
 {
     char path[192];
@@ -561,6 +577,7 @@ static void ml_load_host_name(ml_host_t *host)
     char line[512];
 
     host->name[0] = '\0';
+    host->address[0] = '\0';
     if (ml_host_file(path, sizeof(path), host->id, "/host.ini") != 0) return;
     if (ml_read_text(path, g_ini, sizeof(g_ini)) != 0) return;
     cursor = g_ini;
@@ -571,6 +588,13 @@ static void ml_load_host_name(ml_host_t *host)
         ml_trim(line);
         if (line[0] == '\0' || line[0] == '#' || line[0] == ';') continue;
         if (ml_split(line, &key, &value) != 0) continue;
+        if (ml_streq(key, "address")) {
+            host->address[0] = '\0';
+            if (ml_take_address(host->address, sizeof(host->address), value) != 0) {
+                host->address[0] = '\0';
+            }
+            continue;
+        }
         if (!ml_streq(key, "name")) continue;
         ml_copy_text(host->name, sizeof(host->name), value);
     }
@@ -845,7 +869,8 @@ static void ml_sfo_title(char *dst, const char *name)
     dst[n] = '\0';
 }
 
-static int ml_build_sfo(u8 *dst, u32 cap, u32 *out_len, const char *name, const char *title_id)
+static int ml_build_sfo(u8 *dst, u32 cap, u32 *out_len, const char *name, const char *title_id,
+                        int bootable)
 {
     static const char *keys[6] = {
         "ATTRIBUTE", "BOOTABLE", "CATEGORY", "PARENTAL_LEVEL", "TITLE", "TITLE_ID"
@@ -917,7 +942,8 @@ static int ml_build_sfo(u8 *dst, u32 cap, u32 *out_len, const char *name, const 
         memcpy(dst + key_table + key_bytes, keys[i], n);
         key_bytes += n;
     }
-    /* ATTRIBUTE, BOOTABLE, and PARENTAL_LEVEL stay the zero integers. */
+    /* ATTRIBUTE and PARENTAL_LEVEL stay zero. BOOTABLE becomes 1 only after the stub is installed. */
+    if (bootable) ml_w32(dst + data_table + data_at[1], 1);
     memcpy(dst + data_table + data_at[2], "ML", 3);
     memcpy(dst + data_table + data_at[4], title, title_len);
     memcpy(dst + data_table + data_at[5], title_id, 9);
@@ -987,28 +1013,70 @@ static int ml_join_dir(char *dst, u32 cap, const char *dir, const char *name)
     return 0;
 }
 
+static int ml_write_target_ini(const char *dir, const ml_host_t *host, const ml_app_t *app)
+{
+    char dest[96];
+    char body[384];
+    u32 used = 0;
+
+    if (host->address[0] == '\0' || ml_strlen(host->address) > 63) return -1;
+    body[0] = '\0';
+    if (ml_append(body, sizeof(body), &used, "address=") != 0) return -1;
+    if (ml_append(body, sizeof(body), &used, host->address) != 0) return -1;
+    if (ml_append(body, sizeof(body), &used, "\napp_id=") != 0) return -1;
+    if (ml_append_i32(body, sizeof(body), &used, app->id) != 0) return -1;
+    if (ml_append(body, sizeof(body), &used, "\n") != 0) return -1;
+    if (app->name[0] != '\0') {
+        if (ml_append(body, sizeof(body), &used, "app_name=") != 0) return -1;
+        if (ml_append(body, sizeof(body), &used, app->name) != 0) return -1;
+        if (ml_append(body, sizeof(body), &used, "\n") != 0) return -1;
+    }
+    if (ml_join_dir(dest, sizeof(dest), dir, "USRDIR/target.ini") != 0) return -1;
+    return ml_write_published(dest, body, used);
+}
+
+static int ml_install_launcher(const char *dir, const ml_host_t *host, const ml_app_t *app)
+{
+    char usr[64];
+    char dest[96];
+    sysFSStat st;
+
+    if (host->address[0] == '\0' || ml_strlen(host->address) > 63) return -1;
+    if (sysLv2FsStat(ML_LAUNCH_SELF, &st) != 0) return -1;
+    if (ml_join_dir(usr, sizeof(usr), dir, "USRDIR") != 0) return -1;
+    ml_mkdir(usr);
+    if (ml_join_dir(dest, sizeof(dest), dir, "USRDIR/EBOOT.BIN") != 0) return -1;
+    if (ml_copy_published(ML_LAUNCH_SELF, dest) != 0) return -1;
+    if (ml_write_target_ini(dir, host, app) != 0) return -1;
+    return 0;
+}
+
 static int ml_install_title(const ml_host_t *host, const ml_app_t *app, const char *title_id)
 {
     char dir[48];
     char src[192];
-    char dest[80];
+    char dest[96];
     u8 sfo[512];
     u32 slen = 0;
     u32 used = 0;
+    int bootable = 0;
 
     if (ml_title_dir(dir, sizeof(dir), title_id) != 0) return -1;
     ml_mkdir("/dev_hdd0/game");
     ml_mkdir(dir);
-    src[0] = '\0';
-    if (ml_append(src, sizeof(src), &used, ML_XMB_ROOT "/") != 0) return -1;
-    if (ml_append(src, sizeof(src), &used, host->id) != 0) return -1;
-    if (ml_append(src, sizeof(src), &used, "/") != 0) return -1;
-    if (ml_append(src, sizeof(src), &used, app->asset) != 0) return -1;
-    if (ml_join_dir(dest, sizeof(dest), dir, "ICON0.PNG") != 0) return -1;
-    if (ml_copy_published(src, dest) != 0) return -1;
-    if (ml_join_dir(dest, sizeof(dest), dir, "PIC1.PNG") != 0) return -1;
-    if (ml_copy_published(src, dest) != 0) return -1;
-    if (ml_build_sfo(sfo, sizeof(sfo), &slen, app->name, title_id) != 0) return -1;
+    if (ml_asset_is_png(app->asset)) {
+        src[0] = '\0';
+        if (ml_append(src, sizeof(src), &used, ML_XMB_ROOT "/") != 0) return -1;
+        if (ml_append(src, sizeof(src), &used, host->id) != 0) return -1;
+        if (ml_append(src, sizeof(src), &used, "/") != 0) return -1;
+        if (ml_append(src, sizeof(src), &used, app->asset) != 0) return -1;
+        if (ml_join_dir(dest, sizeof(dest), dir, "ICON0.PNG") != 0) return -1;
+        if (ml_copy_published(src, dest) != 0) return -1;
+        if (ml_join_dir(dest, sizeof(dest), dir, "PIC1.PNG") != 0) return -1;
+        if (ml_copy_published(src, dest) != 0) return -1;
+    }
+    if (ml_install_launcher(dir, host, app) == 0) bootable = 1;
+    if (ml_build_sfo(sfo, sizeof(sfo), &slen, app->name, title_id, bootable) != 0) return -1;
     if (ml_join_dir(dest, sizeof(dest), dir, "PARAM.SFO") != 0) return -1;
     if (ml_write_published(dest, sfo, slen) != 0) return -1;
     return 0;
@@ -1078,10 +1146,12 @@ static void ml_remove_title_dir(const char *title_id)
         "PARAM.SFO", "ICON0.PNG", "PIC1.PNG",
         "PARAM.SFO.tmp", "PARAM.SFO.aside",
         "ICON0.PNG.tmp", "ICON0.PNG.aside",
-        "PIC1.PNG.tmp", "PIC1.PNG.aside"
+        "PIC1.PNG.tmp", "PIC1.PNG.aside",
+        "USRDIR/EBOOT.BIN", "USRDIR/EBOOT.BIN.tmp", "USRDIR/EBOOT.BIN.aside",
+        "USRDIR/target.ini", "USRDIR/target.ini.tmp", "USRDIR/target.ini.aside"
     };
     char dir[48];
-    char path[80];
+    char path[96];
     u8 sfo[512];
     u32 n = 0;
     int i;
@@ -1094,6 +1164,7 @@ static void ml_remove_title_dir(const char *title_id)
         if (ml_join_dir(path, sizeof(path), dir, names[i]) != 0) continue;
         sysLv2FsUnlink(path);
     }
+    if (ml_join_dir(path, sizeof(path), dir, "USRDIR") == 0) sysLv2FsRmdir(path);
     sysLv2FsRmdir(dir);
 }
 
@@ -1254,7 +1325,6 @@ static void ml_publish_host_stills(const ml_host_t *host)
 
         g_apps[i].title_id[0] = '\0';
         if (g_apps[i].name[0] == '\0' || !g_apps[i].has_id) continue;
-        if (!ml_asset_is_png(g_apps[i].asset)) continue;
         if (ml_pick_title(i, nprev, host->id, g_apps[i].id, picked) == 0 &&
             ml_install_title(host, &g_apps[i], picked) == 0) {
             ml_keep_title(i, picked);
@@ -1325,7 +1395,7 @@ static int ml_write_view(s32 fd, const ml_host_t *host)
 
         if (g_apps[i].name[0] == '\0') continue;
         if (ml_title_id_ok(g_apps[i].title_id)) {
-            /* Game entry: the highlight reads PIC1. A click does nothing. */
+            /* The XMB runs this title's EBOOT when PARAM.SFO says it is bootable. */
             if (ml_write_str(fd, "<Query class=\"type:x-xmb/folder-pixmap\" key=\"") != 0) return -1;
             if (ml_write_str(fd, g_apps[i].title_id) != 0) return -1;
             if (ml_write_str(fd, "\" src=\"xcb://localhost/query?table=MMS_MEDIA_TYPE_HDD&amp;cond=Ae+Game:Game.titleId ") != 0) return -1;
