@@ -14,6 +14,14 @@
 #include <lv2/process.h>
 #include <sys/process.h>
 
+/* fself copies this section into the SELF header. Without it, that tool
+ * treats a missing section as offset -1 and faults. */
+__asm__(
+    ".section .sceversion,\"a\"\n\t"
+    ".asciz \"1.0.0\"\n\t"
+    ".previous\n\t"
+);
+
 #define XL_TARGET_INI "/app_home/target.ini"
 #define XL_LAUNCH_INI "/dev_hdd0/game/MNLT00001/USRDIR/xmb/launch.ini"
 #define XL_MOONLIGHT   "/dev_hdd0/game/MNLT00001/USRDIR/EBOOT.BIN"

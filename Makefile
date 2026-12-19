@@ -37,7 +37,8 @@ SDK_TAR		:= $(SDK_ASSET)
 CC		:= $(PS3DEV)/ppu/bin/ppu-gcc
 
 # Newer PSL1GHT provides make_sprx and vsh/plugin.h. The pinned SDK does not,
-# so the rules below fall back to a resident SPRX signed with make_self/fself.
+# so the rules below fall back to a resident SPRX signed with make_self.
+# fself bus-errors on that PRX image and the package does not install its output.
 MOONLIGHT_VSH_SDK := 0
 ifneq ($(wildcard $(PS3DEV)/ppu/include/vsh/plugin.h),)
 ifeq ($(SELF_SPRX),make_sprx)
@@ -158,14 +159,13 @@ $(VSH_SPRX): $(BUILD)/moonlight_xmb.elf
 	@mkdir -p $(BUILD)
 	python3 src/vsh/prx_image.py $< $(BUILD)/moonlight_xmb.mod.elf
 	$(PS3DEV)/bin/make_self $(BUILD)/moonlight_xmb.mod.elf $@
-	$(PS3DEV)/bin/fself $(BUILD)/moonlight_xmb.mod.elf $(BUILD)/moonlight_xmb.fake.self
 endif
 
 # Launch stub. fself, not make_self_npdrm, so the SELF is not bound to MNLT00001.
 # sprxlinker runs first, as it does for the game's own fself.
 $(BUILD)/xmb_launch.unstripped.elf: src/vsh/xmb_launch.c
 	@mkdir -p $(BUILD)
-	$(CC) -mcpu=cell -mstrict-align -O2 -Wall -Wextra -Werror=implicit-function-declaration -Wl,--no-undefined -o $@ $< -L$(PS3DEV)/ppu/lib -llv2 -lrt -lm
+	$(CC) -mcpu=cell -mstrict-align -O2 -Wall -Wextra -Werror=implicit-function-declaration -I$(PS3DEV)/ppu/include -Wl,--no-undefined -o $@ $< -L$(PS3DEV)/ppu/lib -llv2 -lrt -lm
 
 $(BUILD)/xmb_launch.elf: $(BUILD)/xmb_launch.unstripped.elf
 	$(PS3DEV)/ppu/bin/ppu-strip $< -o $@
