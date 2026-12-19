@@ -42,6 +42,40 @@ static int xmb_finish_file(FILE *file) {
     return ok ? 0 : -1;
 }
 
+/** Open dest_path + ".tmp" in the same directory. The destination is not touched. */
+static int xmb_begin_publish(const char *dest_path, char *temp_path, size_t temp_size, FILE **file) {
+    int written;
+
+    if (!dest_path || !temp_path || !file || temp_size == 0) return -1;
+    *file = NULL;
+    written = snprintf(temp_path, temp_size, "%s.tmp", dest_path);
+    if (written < 0 || (size_t)written >= temp_size) return -1;
+
+    *file = fopen(temp_path, "w");
+    if (!*file) {
+        NLOG("XMB: failed to open %s", temp_path);
+        return -1;
+    }
+    return 0;
+}
+
+/** fflush/fsync/fclose the temp file, then rename it onto dest_path.
+ *  Any failure unlinks the temp file and leaves dest_path unchanged. */
+static int xmb_commit_publish(const char *dest_path, const char *temp_path, FILE *file, int body_ok) {
+    int durable = (xmb_finish_file(file) == 0);
+
+    if (!body_ok || !durable) {
+        unlink(temp_path);
+        return -1;
+    }
+    if (rename(temp_path, dest_path) != 0) {
+        NLOG("XMB: failed to replace %s", dest_path);
+        unlink(temp_path);
+        return -1;
+    }
+    return 0;
+}
+
 /** Copy src into dst, dropping bytes below 0x20 and keeping at most dst_size-1 visible chars. */
 static void xmb_copy_visible(char *dst, size_t dst_size, const char *src) {
     size_t out = 0;
@@ -279,6 +313,7 @@ static int xmb_prepare_dirs(const char *host_id, char *host_dir, size_t host_dir
 
 static int xmb_write_host_ini(const char *host_dir, const handshake_info_t *info) {
     char path[256];
+    char temp_path[260];
     char address[64];
     char name[XMB_APP_NAME_LEN];
     FILE *file;
@@ -295,19 +330,15 @@ static int xmb_write_host_ini(const char *host_dir, const handshake_info_t *info
         memcpy(name, address, sizeof(address));
     }
 
-    file = fopen(path, "w");
-    if (!file) {
-        NLOG("XMB: failed to open %s", path);
-        return -1;
-    }
+    if (xmb_begin_publish(path, temp_path, sizeof(temp_path), &file) != 0) return -1;
     if (fprintf(file, "address=%s\n", address) < 0) ok = 0;
     if (ok && fprintf(file, "name=%s\n", name) < 0) ok = 0;
-    if (xmb_finish_file(file) != 0) ok = 0;
-    return ok ? 0 : -1;
+    return xmb_commit_publish(path, temp_path, file, ok);
 }
 
 static int xmb_write_apps_ini(const char *host_dir, const xmb_app_t *apps, int count) {
     char path[256];
+    char temp_path[260];
     FILE *file;
     int written;
     int ok = 1;
@@ -315,19 +346,14 @@ static int xmb_write_apps_ini(const char *host_dir, const xmb_app_t *apps, int c
     written = snprintf(path, sizeof(path), "%s/apps.ini", host_dir);
     if (written < 0 || (size_t)written >= sizeof(path)) return -1;
 
-    file = fopen(path, "w");
-    if (!file) {
-        NLOG("XMB: failed to open %s", path);
-        return -1;
-    }
+    if (xmb_begin_publish(path, temp_path, sizeof(temp_path), &file) != 0) return -1;
     if (fprintf(file, "count=%d\n", count) < 0) ok = 0;
     for (int i = 0; ok && i < count; i++) {
         if (fprintf(file, "app_%d_id=%d\n", i, apps[i].id) < 0) ok = 0;
         if (ok && fprintf(file, "app_%d_name=%s\n", i, apps[i].name) < 0) ok = 0;
         if (ok && fprintf(file, "app_%d_asset=%s\n", i, apps[i].asset) < 0) ok = 0;
     }
-    if (xmb_finish_file(file) != 0) ok = 0;
-    return ok ? 0 : -1;
+    return xmb_commit_publish(path, temp_path, file, ok);
 }
 
 static int xmb_load_hosts(char ids[][XMB_HOST_ID_LEN], int cap, int *count) {
@@ -389,22 +415,18 @@ static int xmb_load_hosts(char ids[][XMB_HOST_ID_LEN], int cap, int *count) {
 }
 
 static int xmb_write_hosts(char ids[][XMB_HOST_ID_LEN], int count) {
+    char temp_path[260];
     FILE *file;
     int ok = 1;
 
     if (xmb_mkdir(XMB_USRDIR) != 0 || xmb_mkdir(XMB_ROOT) != 0) return -1;
 
-    file = fopen(XMB_HOSTS_INI, "w");
-    if (!file) {
-        NLOG("XMB: failed to open %s", XMB_HOSTS_INI);
-        return -1;
-    }
+    if (xmb_begin_publish(XMB_HOSTS_INI, temp_path, sizeof(temp_path), &file) != 0) return -1;
     if (fprintf(file, "count=%d\n", count) < 0) ok = 0;
     for (int i = 0; ok && i < count; i++) {
         if (fprintf(file, "host_%d=%s\n", i, ids[i]) < 0) ok = 0;
     }
-    if (xmb_finish_file(file) != 0) ok = 0;
-    return ok ? 0 : -1;
+    return xmb_commit_publish(XMB_HOSTS_INI, temp_path, file, ok);
 }
 
 static int xmb_upsert_host(const char *host_id) {
