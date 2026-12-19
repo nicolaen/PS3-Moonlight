@@ -112,6 +112,160 @@ static void sysutil_exit_callback(u64 status, u64 param, void *usrdata) {
   }
 }
 
+/* Set only for a launch.ini session. Menu launches leave this clear and return to the menu. */
+static int g_xmb_direct_launch = 0;
+
+/* Launch one app and present it until the stream ends.
+ * Returns 1 when the menu loop should continue immediately.
+ * A direct launch does not move the UI back to the menu. */
+static int moonlight_run_stream(handshake_info_t *hinfo, const char *address,
+                                int app_id, const char *app_name, int display_height) {
+  unsigned char rikey_bin[16];
+  char rikey_hex[33];
+  uint32_t random_value;
+  const char *name = app_name ? app_name : "";
+
+  if (ps3_random_bytes(rikey_bin, sizeof(rikey_bin)) != 0 ||
+      ps3_random_u32(&random_value) != 0) {
+    NLOG("H: Failed to generate secure session keys.");
+    if (!g_xmb_direct_launch) ui_set_state(UI_STATE_ERROR);
+    return 1;
+  }
+  for (int i = 0; i < 16; i++) sprintf(rikey_hex + (i * 2), "%02X", rikey_bin[i]);
+  rikey_hex[32] = '\0';
+  int rikeyid = (int)(random_value % 1000000);
+
+  NLOG("H: Launching App '%s' (ID %d)...", name, app_id);
+  if (hv_launch(hinfo, app_id, rikey_hex, rikeyid) != 0) {
+    if (!g_xmb_direct_launch && ui_get_state() == UI_STATE_IP_ENTRY) return 1;
+    NLOG("H: hv_launch failed.");
+    if (!g_xmb_direct_launch) ui_set_state(UI_STATE_ERROR);
+    return 1;
+  }
+
+  STREAM_CONFIGURATION streamConfig;
+  LiInitializeStreamConfiguration(&streamConfig);
+  streamConfig.width = ui_get_stream_width();
+  streamConfig.height = ui_get_stream_height();
+  streamConfig.fps = ui_get_fps(); // Dynamic FPS from UI selection
+  streamConfig.bitrate = ui_get_bitrate(); // Dynamic bitrate from UI selection
+  streamConfig.packetSize = 1024; // Smaller packets reduce PS3 kernel mbuf pressure
+  streamConfig.streamingRemotely = STREAM_CFG_LOCAL;
+  streamConfig.audioConfiguration = AUDIO_CONFIGURATION_STEREO;
+  streamConfig.supportedVideoFormats = VIDEO_FORMAT_H264;
+
+  /* Protocol-level frame pacing: Notify Sunshine / GFE of PS3 hardware refresh rate.
+   * PS3 NTSC displays operate at 59.94 Hz (5994). When notified, modern host capture
+   * pipelines pace frames at exactly 59.940 Hz instead of 60.000 Hz, eliminating
+   * the 1-frame-every-16.7s clock drift right at the source. */
+  if (display_height == 576) {
+    streamConfig.clientRefreshRateX100 = 5000; // 50.00 Hz PAL standard
+  } else {
+    streamConfig.clientRefreshRateX100 = 5994; // 59.94 Hz NTSC standard
+  }
+
+  memcpy(streamConfig.remoteInputAesKey, rikey_bin, 16);
+
+  connection_callbacks_init();
+
+  SERVER_INFORMATION server;
+  LiInitializeServerInformation(&server);
+  server.address = (char*)address;
+  server.serverInfoAppVersion = hinfo->server_app_version;
+  server.serverInfoGfeVersion = "3.23.0.74";
+  server.rtspSessionUrl = hinfo->rtsp_session_url;
+  server.serverCodecModeSupport = SCM_H264;
+
+  int ret = LiStartConnection(&server, &streamConfig, &connection_callbacks,
+                              &decoder_callbacks_ps3, &audio_callbacks_ps3,
+                              NULL, 0, NULL, 0);
+
+  if (ret != 0) {
+    NLOG("LiStartConnection failed: %d", ret);
+    if (!g_xmb_direct_launch) ui_set_state(UI_STATE_ERROR);
+    return 1;
+  }
+
+  NLOG("Connection Start initiated. Waiting for stream...");
+  ui_set_state(UI_STATE_STREAMING);
+
+  int timeout_wait = 0;
+  while (ui_is_running() && !connection_is_connected() && connection_is_ready() && timeout_wait < 100) {
+    sysUtilCheckCallback();
+    usleep(100000);
+    timeout_wait++;
+  }
+
+  if (ui_is_running() && connection_is_connected()) {
+    NLOG("Connection fully established!");
+    while (ui_is_running() && connection_is_ready() && ui_get_state() == UI_STATE_STREAMING) {
+      sysUtilCheckCallback();
+
+      // Check for emergency exit key combination (Select + Start + L3 + R3)
+      ps3_pad_state_t pad;
+      ps3input_get_data(&pad);
+      int exit_combo = PLAY_FLAG | BACK_FLAG | LS_CLK_FLAG | RS_CLK_FLAG;
+      if ((pad.buttons_down & exit_combo) == exit_combo) {
+        if (g_xmb_direct_launch) {
+          NLOG("Emergency exit combo pressed. Leaving for the XMB.");
+          break;
+        }
+        NLOG("Emergency exit combo pressed! Returning to menu...");
+        ui_set_state(UI_STATE_IP_ENTRY);
+      }
+
+      vdec_poll();
+      ps3perf_tick(5);
+      usleep(1000); // 1000Hz poll: with DIRECT_SUBMIT, vdec_poll drains decoder output for RSX render
+    }
+  } else if (!g_xmb_direct_launch) {
+    NLOG("Connection failed to establish timely.");
+    ui_set_state(UI_STATE_ERROR);
+  } else {
+    NLOG("XMB direct launch failed to connect.");
+  }
+
+  if (g_xmb_direct_launch) {
+    NLOG("XMB direct launch ended.");
+  } else {
+    NLOG("Returning to Main Menu.");
+  }
+  LiStopConnection();
+  if (!g_xmb_direct_launch) ui_set_state(UI_STATE_IP_ENTRY);
+  return 0;
+}
+
+static void xmb_run_direct_launch(const xmb_direct_launch_t *launch, int display_height) {
+  handshake_info_t hinfo = {0};
+
+  g_xmb_direct_launch = 1;
+  if (launch->app_name[0] != '\0') {
+    NLOG("XMB direct launch: '%s' (ID %d) on %s", launch->app_name, launch->app_id, launch->address);
+  } else {
+    NLOG("XMB direct launch: app %d on %s", launch->app_id, launch->address);
+  }
+
+  /* The UI thread is already running. Streaming hides the host menu, PIN, and app list. */
+  ui_set_state(UI_STATE_STREAMING);
+
+  if (hv_init(&hinfo, launch->address) != 0) {
+    NLOG("XMB direct launch: hv_init failed for %s", launch->address);
+    return;
+  }
+  if (!hv_is_paired(&hinfo)) {
+    NLOG("XMB direct launch: %s is not paired", launch->address);
+    return;
+  }
+  NLOG("H: Fetching server info...");
+  if (hv_get_server_info(&hinfo) != 0) {
+    NLOG("XMB direct launch: server info failed for %s", launch->address);
+    return;
+  }
+
+  (void)moonlight_run_stream(&hinfo, launch->address, launch->app_id,
+                             launch->app_name, display_height);
+}
+
 int main(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -162,8 +316,13 @@ int main(int argc, char **argv) {
   ui_init(width, height, is_4_3);
   ps3input_start();
   NLOG("Moonlight PS3 UI Initialized");
-  
-  while (ui_is_running()) {
+
+  xmb_direct_launch_t direct_launch;
+  if (xmb_take_direct_launch(&direct_launch)) {
+    xmb_run_direct_launch(&direct_launch, vres.height);
+  }
+
+  while (!g_xmb_direct_launch && ui_is_running()) {
     if (ui_get_state() == UI_STATE_PAIRING) {
       char pcIp[64];
       snprintf(pcIp, sizeof(pcIp), "%s", ui_get_target_ip());
@@ -270,108 +429,7 @@ int main(int argc, char **argv) {
       int app_id = ui_get_selected_app_id();
       const char *app_name = ui_get_selected_app_name();
       NLOG("H: User selected App '%s' (ID: %d)", app_name, app_id);
-
-      unsigned char rikey_bin[16];
-      char rikey_hex[33];
-      if (ps3_random_bytes(rikey_bin, sizeof(rikey_bin)) != 0 ||
-          ps3_random_u32(&random_value) != 0) {
-        NLOG("H: Failed to generate secure session keys.");
-        ui_set_state(UI_STATE_ERROR);
-        continue;
-      }
-      for (int i = 0; i < 16; i++) sprintf(rikey_hex + (i * 2), "%02X", rikey_bin[i]);
-      rikey_hex[32] = '\0';
-      int rikeyid = (int)(random_value % 1000000);
-
-      NLOG("H: Launching App '%s' (ID %d)...", app_name, app_id);
-      if (hv_launch(&hinfo, app_id, rikey_hex, rikeyid) != 0) {
-        if (ui_get_state() == UI_STATE_IP_ENTRY) continue;
-        NLOG("H: hv_launch failed.");
-        ui_set_state(UI_STATE_ERROR);
-        continue;
-      }
-
-      // If we reach here, launch was successful!
-      // Setup Stream
-      STREAM_CONFIGURATION streamConfig;
-      LiInitializeStreamConfiguration(&streamConfig);
-      streamConfig.width = ui_get_stream_width();
-      streamConfig.height = ui_get_stream_height();
-      streamConfig.fps = ui_get_fps(); // Dynamic FPS from UI selection
-      streamConfig.bitrate = ui_get_bitrate(); // Dynamic bitrate from UI selection
-      streamConfig.packetSize = 1024; // Smaller packets reduce PS3 kernel mbuf pressure
-      streamConfig.streamingRemotely = STREAM_CFG_LOCAL;
-      streamConfig.audioConfiguration = AUDIO_CONFIGURATION_STEREO;
-      streamConfig.supportedVideoFormats = VIDEO_FORMAT_H264;
-
-      /* Protocol-level frame pacing: Notify Sunshine / GFE of PS3 hardware refresh rate.
-       * PS3 NTSC displays operate at 59.94 Hz (5994). When notified, modern host capture
-       * pipelines pace frames at exactly 59.940 Hz instead of 60.000 Hz, eliminating
-       * the 1-frame-every-16.7s clock drift right at the source. */
-      if (vres.height == 576) {
-        streamConfig.clientRefreshRateX100 = 5000; // 50.00 Hz PAL standard
-      } else {
-        streamConfig.clientRefreshRateX100 = 5994; // 59.94 Hz NTSC standard
-      }
-
-      memcpy(streamConfig.remoteInputAesKey, rikey_bin, 16);
-
-      connection_callbacks_init();
-      
-      SERVER_INFORMATION server;
-      LiInitializeServerInformation(&server);
-      server.address = (char*)pcIp;
-      server.serverInfoAppVersion = hinfo.server_app_version;
-      server.serverInfoGfeVersion = "3.23.0.74";
-      server.rtspSessionUrl = hinfo.rtsp_session_url;
-      server.serverCodecModeSupport = SCM_H264;
-
-      int ret = LiStartConnection(&server, &streamConfig, &connection_callbacks,
-                                  &decoder_callbacks_ps3, &audio_callbacks_ps3,
-                                  NULL, 0, NULL, 0);
-      
-      if (ret == 0) {
-        NLOG("Connection Start initiated. Waiting for stream...");
-        ui_set_state(UI_STATE_STREAMING);
-        
-        // Wait for connection to actually start or fail
-        int timeout_wait = 0;
-        while (ui_is_running() && !connection_is_connected() && connection_is_ready() && timeout_wait < 100) {
-          sysUtilCheckCallback();
-          usleep(100000);
-          timeout_wait++;
-        }
-
-        if (ui_is_running() && connection_is_connected()) {
-          NLOG("Connection fully established!");
-          while (ui_is_running() && connection_is_ready() && ui_get_state() == UI_STATE_STREAMING) {
-            sysUtilCheckCallback();
-            
-            // Check for emergency exit key combination (Select + Start + L3 + R3)
-            ps3_pad_state_t pad;
-            ps3input_get_data(&pad);
-            int exit_combo = PLAY_FLAG | BACK_FLAG | LS_CLK_FLAG | RS_CLK_FLAG;
-            if ((pad.buttons_down & exit_combo) == exit_combo) {
-              NLOG("Emergency exit combo pressed! Returning to menu...");
-              ui_set_state(UI_STATE_IP_ENTRY);
-            }
-            
-            vdec_poll();
-            ps3perf_tick(5);
-            usleep(1000); // 1000Hz poll: with DIRECT_SUBMIT, vdec_poll drains decoder output for RSX render
-          }
-        } else {
-          NLOG("Connection failed to establish timely.");
-          ui_set_state(UI_STATE_ERROR);
-        }
-        
-        NLOG("Returning to Main Menu.");
-        LiStopConnection();
-        ui_set_state(UI_STATE_IP_ENTRY);
-      } else {
-        NLOG("LiStartConnection failed: %d", ret);
-        ui_set_state(UI_STATE_ERROR);
-      }
+      if (moonlight_run_stream(&hinfo, pcIp, app_id, app_name, vres.height)) continue;
     }
     
     sysUtilCheckCallback();

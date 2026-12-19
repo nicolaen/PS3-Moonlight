@@ -17,6 +17,7 @@
 #define XMB_USRDIR       "/dev_hdd0/game/MNLT00001/USRDIR"
 #define XMB_ROOT         "/dev_hdd0/game/MNLT00001/USRDIR/xmb"
 #define XMB_HOSTS_INI    XMB_ROOT "/hosts.ini"
+#define XMB_LAUNCH_INI   XMB_ROOT "/launch.ini"
 
 #define XMB_MAX_HOSTS    64
 #define XMB_HOST_ID_LEN  64
@@ -822,4 +823,84 @@ void xmb_catalog_remove_host(const char *address) {
     xmb_unlink_ini(host_dir, "host.ini");
     xmb_unlink_ini(host_dir, "apps.ini");
     rmdir(host_dir);
+}
+
+/** The whole value must be one integer. Leading spaces are not part of the token. */
+static int xmb_parse_app_id(const char *text, int *out) {
+    char *end = NULL;
+    long value;
+
+    if (!text || text[0] == '\0' || text[0] == ' ' || text[0] == '\t') return -1;
+    errno = 0;
+    value = strtol(text, &end, 10);
+    if (end == text || *end != '\0' || errno == ERANGE) return -1;
+    if (value > 2147483647L || value < (-2147483647L - 1)) return -1;
+    *out = (int)value;
+    return 0;
+}
+
+int xmb_take_direct_launch(xmb_direct_launch_t *out) {
+    FILE *file;
+    char line[512];
+    int origin_ok = 0;
+    int address_ok = 0;
+    int app_id_ok = 0;
+
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+
+    file = fopen(XMB_LAUNCH_INI, "r");
+    if (!file) {
+        if (errno != ENOENT) {
+            NLOG("XMB: cannot read launch.ini");
+            unlink(XMB_LAUNCH_INI);
+        }
+        return 0;
+    }
+
+    while (xmb_read_line(file, line, sizeof(line)) == 0) {
+        char visible[512];
+        char *key;
+        char *value;
+
+        xmb_copy_visible(visible, sizeof(visible), line);
+        if (visible[0] == '\0') continue;
+        if (xmb_split_ini(visible, &key, &value) != 0) continue;
+
+        if (strcmp(key, "origin") == 0) {
+            origin_ok = (strcmp(value, "xmb") == 0);
+        } else if (strcmp(key, "address") == 0) {
+            address_ok = 0;
+            out->address[0] = '\0';
+            if (value[0] != '\0' && strlen(value) < sizeof(out->address)) {
+                memcpy(out->address, value, strlen(value) + 1);
+                address_ok = 1;
+            }
+        } else if (strcmp(key, "app_id") == 0) {
+            app_id_ok = (xmb_parse_app_id(value, &out->app_id) == 0);
+        } else if (strcmp(key, "app_name") == 0) {
+            xmb_copy_visible(out->app_name, sizeof(out->app_name), value);
+        }
+    }
+    fclose(file);
+
+    /* Delete before connect so a crash cannot launch this game again. */
+    if (unlink(XMB_LAUNCH_INI) != 0) {
+        NLOG("XMB: failed to delete launch.ini");
+        memset(out, 0, sizeof(*out));
+        return 0;
+    }
+
+    if (!origin_ok || !address_ok || !app_id_ok) {
+        NLOG("XMB: launch.ini is not a direct launch");
+        memset(out, 0, sizeof(*out));
+        return 0;
+    }
+
+    if (out->app_name[0] != '\0') {
+        NLOG("XMB: direct launch %s app %d (%s)", out->address, out->app_id, out->app_name);
+    } else {
+        NLOG("XMB: direct launch %s app %d", out->address, out->app_id);
+    }
+    return 1;
 }
