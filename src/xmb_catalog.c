@@ -11,6 +11,7 @@
 
 #include "net_logger.h"
 #include "random.h"
+#include "ui.h"
 #include "uuid.h"
 
 #define XMB_USRDIR       "/dev_hdd0/game/MNLT00001/USRDIR"
@@ -675,10 +676,19 @@ static int xmb_download_asset(handshake_info_t *info, const char *host_dir,
     return 0;
 }
 
-/** A missing or unrecognized image leaves that app's asset empty. */
+static int xmb_pairing_cancelled(void) {
+    return !ui_is_running() || ui_get_state() == UI_STATE_IP_ENTRY;
+}
+
+/** A missing or unrecognized image leaves that app's asset empty.
+ *  A Circle cancel stops further downloads and leaves the rest empty. */
 static void xmb_fill_assets(handshake_info_t *info, const char *host_dir,
                             xmb_app_t *apps, int count) {
     for (int i = 0; i < count; i++) {
+        if (xmb_pairing_cancelled()) {
+            for (int j = i; j < count; j++) apps[j].asset[0] = '\0';
+            return;
+        }
         if (xmb_download_asset(info, host_dir, apps[i].id,
                                apps[i].asset, sizeof(apps[i].asset)) != 0) {
             apps[i].asset[0] = '\0';

@@ -243,8 +243,12 @@ int main(int argc, char **argv) {
         continue;
       }
 
-      /* XMB Games cache. A catalog error must not change connect or UI state. */
-      (void)hv_sync_xmb_catalog(&hinfo);
+      /* XMB Games cache. A catalog error must not change connect or UI state.
+       * Circle cancel sets UI_STATE_IP_ENTRY and must not be overwritten here. */
+      if (ui_is_running() && ui_get_state() != UI_STATE_IP_ENTRY) {
+        (void)hv_sync_xmb_catalog(&hinfo);
+      }
+      if (!ui_is_running() || ui_get_state() == UI_STATE_IP_ENTRY) continue;
 
       // Transition to App Selection state
       ui_set_app_list(&app_list);
