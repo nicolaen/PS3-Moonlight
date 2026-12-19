@@ -54,6 +54,7 @@ TARGET			:= moonlight-ps3
 TARGET_DEBUG		:= $(TARGET)-debug
 BUILD			:= build
 VSH_SPRX		:= $(BUILD)/moonlight_xmb.sprx
+LAUNCH_SELF		:= $(BUILD)/xmb_launch.self
 TIMESTAMP		:= $(shell date +%Y%m%d_%H%M%S)
 OUT_PKG			:= $(BUILD)/$(TARGET)-$(TIMESTAMP).pkg
 OUT_DEBUG_PKG		:= $(BUILD)/$(TARGET)-debug-$(TIMESTAMP).pkg
@@ -160,6 +161,19 @@ $(VSH_SPRX): $(BUILD)/moonlight_xmb.elf
 	$(PS3DEV)/bin/fself $(BUILD)/moonlight_xmb.mod.elf $(BUILD)/moonlight_xmb.fake.self
 endif
 
+# Launch stub. fself, not make_self_npdrm, so the SELF is not bound to MNLT00001.
+# sprxlinker runs first, as it does for the game's own fself.
+$(BUILD)/xmb_launch.unstripped.elf: src/vsh/xmb_launch.c
+	@mkdir -p $(BUILD)
+	$(CC) -mcpu=cell -mstrict-align -O2 -Wall -Wextra -Werror=implicit-function-declaration -Wl,--no-undefined -o $@ $< -L$(PS3DEV)/ppu/lib -llv2 -lrt -lm
+
+$(BUILD)/xmb_launch.elf: $(BUILD)/xmb_launch.unstripped.elf
+	$(PS3DEV)/ppu/bin/ppu-strip $< -o $@
+	$(PS3DEV)/bin/sprxlinker $@
+
+$(LAUNCH_SELF): $(BUILD)/xmb_launch.elf
+	$(PS3DEV)/bin/fself $< $@
+
 # Build only Retail Release PKG
 pkg: $(OUT_PKG)
 	@echo "=========================================================="
@@ -186,7 +200,7 @@ debugpkg: check_debug_deps $(OUT_DEBUG_PKG)
 	@echo "=========================================================="
 
 # 1: Standard Retail Release PKG Recipe
-$(OUT_PKG): $(TARGET).elf $(VSH_SPRX)
+$(OUT_PKG): $(TARGET).elf $(VSH_SPRX) $(LAUNCH_SELF)
 	mkdir -p $(BUILD)/pkg/USRDIR
 	$(PS3DEV)/ppu/bin/ppu-strip $(TARGET).elf -o $(BUILD)/$(TARGET).elf
 	$(PS3DEV)/bin/sprxlinker $(BUILD)/$(TARGET).elf
@@ -196,10 +210,11 @@ $(OUT_PKG): $(TARGET).elf $(VSH_SPRX)
 	$(PS3DEV)/bin/sfo --fromxml $(SFOXML) $(BUILD)/pkg/PARAM.SFO
 	cp $(ICON0) $(BUILD)/pkg/ICON0.PNG || true
 	cp $(VSH_SPRX) $(BUILD)/pkg/USRDIR/moonlight_xmb.sprx
+	cp $(LAUNCH_SELF) $(BUILD)/pkg/USRDIR/xmb_launch.self
 	$(PS3DEV)/bin/pkg --contentid $(CONTENTID) $(BUILD)/pkg/ $(OUT_PKG)
 
 # 2: Autonomous Debug & Profiler PKG Recipe
-$(OUT_DEBUG_PKG): $(TARGET_DEBUG).elf $(VSH_SPRX)
+$(OUT_DEBUG_PKG): $(TARGET_DEBUG).elf $(VSH_SPRX) $(LAUNCH_SELF)
 	mkdir -p $(BUILD)/pkg_debug/USRDIR
 	cp $(TARGET_DEBUG).elf $(BUILD)/$(TARGET_DEBUG).unstripped.elf
 	$(PS3DEV)/ppu/bin/ppu-strip $(TARGET_DEBUG).elf -o $(BUILD)/$(TARGET_DEBUG).elf
@@ -210,6 +225,7 @@ $(OUT_DEBUG_PKG): $(TARGET_DEBUG).elf $(VSH_SPRX)
 	$(PS3DEV)/bin/sfo --fromxml $(SFOXML_DEBUG) $(BUILD)/pkg_debug/PARAM.SFO
 	cp $(ICON0) $(BUILD)/pkg_debug/ICON0.PNG || true
 	cp $(VSH_SPRX) $(BUILD)/pkg_debug/USRDIR/moonlight_xmb.sprx
+	cp $(LAUNCH_SELF) $(BUILD)/pkg_debug/USRDIR/xmb_launch.self
 	$(PS3DEV)/bin/pkg --contentid $(CONTENTID) $(BUILD)/pkg_debug/ $(OUT_DEBUG_PKG)
 
 clean:
