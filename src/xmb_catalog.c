@@ -62,8 +62,9 @@ static int xmb_begin_publish(const char *dest_path, char *temp_path, size_t temp
 
 /** CellOS rename fails with EEXIST instead of replacing dest_path.
  *  Move a live file to a same-directory aside name, then move temp onto dest.
- *  The aside suffix is not a catalog asset name. On failure the previous live
- *  file is restored and temp is unlinked. */
+ *  The aside suffix is not a catalog asset name. If installing temp fails,
+ *  restore the previous file and unlink temp. If that restore fails, leave
+ *  both temp and the aside file in place. */
 static int xmb_replace_file(const char *temp_path, const char *dest_path) {
     char aside_path[300];
     struct stat st;
@@ -100,6 +101,7 @@ static int xmb_replace_file(const char *temp_path, const char *dest_path) {
     if (rename(temp_path, dest_path) != 0) {
         if (rename(aside_path, dest_path) != 0) {
             NLOG("XMB: failed to restore %s", dest_path);
+            return -1;
         }
         unlink(temp_path);
         return -1;
