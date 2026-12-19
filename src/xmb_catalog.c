@@ -60,7 +60,56 @@ static int xmb_begin_publish(const char *dest_path, char *temp_path, size_t temp
     return 0;
 }
 
-/** fflush/fsync/fclose the temp file, then rename it onto dest_path.
+/** CellOS rename fails with EEXIST instead of replacing dest_path.
+ *  Move a live file to a same-directory aside name, then move temp onto dest.
+ *  The aside suffix is not a catalog asset name. On failure the previous live
+ *  file is restored and temp is unlinked. */
+static int xmb_replace_file(const char *temp_path, const char *dest_path) {
+    char aside_path[300];
+    struct stat st;
+    int written;
+
+    if (!temp_path || !dest_path) return -1;
+
+    if (stat(dest_path, &st) != 0) {
+        if (errno != ENOENT) {
+            unlink(temp_path);
+            return -1;
+        }
+        if (rename(temp_path, dest_path) == 0) return 0;
+        unlink(temp_path);
+        return -1;
+    }
+
+    written = snprintf(aside_path, sizeof(aside_path), "%s.aside", dest_path);
+    if (written < 0 || (size_t)written >= sizeof(aside_path)) {
+        unlink(temp_path);
+        return -1;
+    }
+
+    /* A leftover aside can itself cause EEXIST. Remove it only while dest is still here. */
+    if (stat(aside_path, &st) == 0 && stat(dest_path, &st) == 0) {
+        unlink(aside_path);
+    }
+
+    if (rename(dest_path, aside_path) != 0) {
+        NLOG("XMB: failed to move %s aside", dest_path);
+        unlink(temp_path);
+        return -1;
+    }
+    if (rename(temp_path, dest_path) != 0) {
+        if (rename(aside_path, dest_path) != 0) {
+            NLOG("XMB: failed to restore %s", dest_path);
+        }
+        unlink(temp_path);
+        return -1;
+    }
+
+    unlink(aside_path);
+    return 0;
+}
+
+/** fflush/fsync/fclose the temp file, then publish it over dest_path.
  *  Any failure unlinks the temp file and leaves dest_path unchanged. */
 static int xmb_commit_publish(const char *dest_path, const char *temp_path, FILE *file, int body_ok) {
     int durable = (xmb_finish_file(file) == 0);
@@ -69,9 +118,8 @@ static int xmb_commit_publish(const char *dest_path, const char *temp_path, FILE
         unlink(temp_path);
         return -1;
     }
-    if (rename(temp_path, dest_path) != 0) {
+    if (xmb_replace_file(temp_path, dest_path) != 0) {
         NLOG("XMB: failed to replace %s", dest_path);
-        unlink(temp_path);
         return -1;
     }
     return 0;
@@ -666,8 +714,7 @@ static int xmb_download_asset(handshake_info_t *info, const char *host_dir,
         free(response);
         return -1;
     }
-    if (rename(temp_path, path) != 0) {
-        unlink(temp_path);
+    if (xmb_replace_file(temp_path, path) != 0) {
         free(response);
         return -1;
     }
