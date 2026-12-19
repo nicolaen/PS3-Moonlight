@@ -41,4 +41,12 @@ int hv_generate_credentials(handshake_info_t *info);
 int hv_host_has_cert(const char *address);
 int hv_delete_host_credentials(const char *address);
 
+/** Non-alphanumeric bytes become '_'. host_id_size must be greater than strlen(address). */
+int hv_build_host_id(const char *address, char *host_id, size_t host_id_size);
+
+/** Paired-client HTTPS GET. On success *out is malloc'd, *out_len bytes, with a
+ *  trailing NUL that is not included in *out_len. Caller frees *out. */
+int hv_https_get(handshake_info_t *info, const char *url_path,
+                 unsigned char **out, size_t *out_len);
+
 #endif

@@ -18,6 +18,7 @@
 #include "audio.h"
 #include "connection.h"
 #include "handshake.h"
+#include "xmb_catalog.h"
 #include "net_logger.h"
 #include "random.h"
 #include "ui.h"
@@ -241,6 +242,9 @@ int main(int argc, char **argv) {
         ui_set_state(UI_STATE_ERROR);
         continue;
       }
+
+      /* XMB Games cache. A catalog error must not change connect or UI state. */
+      (void)hv_sync_xmb_catalog(&hinfo);
 
       // Transition to App Selection state
       ui_set_app_list(&app_list);

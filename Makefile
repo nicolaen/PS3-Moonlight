@@ -43,7 +43,7 @@ TIMESTAMP		:= $(shell date +%Y%m%d_%H%M%S)
 OUT_PKG			:= $(BUILD)/$(TARGET)-$(TIMESTAMP).pkg
 OUT_DEBUG_PKG		:= $(BUILD)/$(TARGET)-debug-$(TIMESTAMP).pkg
 
-CFILES			:= src/main.c src/ui.c src/video.c src/ps3_compat.c src/random.c src/net_logger.c src/openssl_compat.c src/connection.c src/input.c src/audio.c src/handshake.c src/spu_opus_bridge.c
+CFILES			:= src/main.c src/ui.c src/video.c src/ps3_compat.c src/random.c src/net_logger.c src/openssl_compat.c src/connection.c src/input.c src/audio.c src/handshake.c src/xmb_catalog.c src/spu_opus_bridge.c
 RETAIL_OFILES		:= $(patsubst src/%.c, $(BUILD)/obj/%.o, $(CFILES))
 DEBUG_OFILES		:= $(patsubst src/%.c, $(BUILD)/obj_debug/%.o, $(CFILES))
 

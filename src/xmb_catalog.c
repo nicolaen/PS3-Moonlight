@@ -1,0 +1,504 @@
+#include "xmb_catalog.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "net_logger.h"
+#include "random.h"
+#include "uuid.h"
+
+#define XMB_USRDIR       "/dev_hdd0/game/MNLT00001/USRDIR"
+#define XMB_ROOT         "/dev_hdd0/game/MNLT00001/USRDIR/xmb"
+#define XMB_HOSTS_INI    XMB_ROOT "/hosts.ini"
+
+#define XMB_MAX_HOSTS    64
+#define XMB_HOST_ID_LEN  64
+#define XMB_MAX_APPS     64
+#define XMB_APP_NAME_LEN 128
+#define XMB_ASSET_LEN    32
+
+typedef struct {
+    int id;
+    char name[XMB_APP_NAME_LEN];
+    char asset[XMB_ASSET_LEN];
+} xmb_app_t;
+
+static int xmb_mkdir(const char *path) {
+    if (mkdir(path, 0700) == 0 || errno == EEXIST) return 0;
+    return -1;
+}
+
+static int xmb_finish_file(FILE *file) {
+    int ok = 1;
+    if (fflush(file) != 0) ok = 0;
+    if (fsync(fileno(file)) != 0) ok = 0;
+    if (fclose(file) != 0) ok = 0;
+    return ok ? 0 : -1;
+}
+
+/** Copy src into dst, dropping bytes below 0x20 and keeping at most dst_size-1 visible chars. */
+static void xmb_copy_visible(char *dst, size_t dst_size, const char *src) {
+    size_t out = 0;
+
+    if (dst_size == 0) return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+
+    for (size_t i = 0; src[i] != '\0' && out + 1 < dst_size; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c < 0x20) continue;
+        dst[out++] = (char)c;
+    }
+    dst[out] = '\0';
+}
+
+static void xmb_trim_line(char *line) {
+    char *start = line;
+    size_t len;
+
+    while (*start == ' ' || *start == '\t') start++;
+    if (start != line) memmove(line, start, strlen(start) + 1);
+
+    len = strlen(line);
+    while (len > 0 && (unsigned char)line[len - 1] < 0x20) {
+        line[--len] = '\0';
+    }
+    while (len > 0 && (line[len - 1] == ' ' || line[len - 1] == '\t')) {
+        line[--len] = '\0';
+    }
+}
+
+/** Split on the first '=' so values may themselves contain '='. */
+static int xmb_split_ini(char *line, char **key, char **value) {
+    char *eq;
+    char *end;
+
+    if (!line || line[0] == '\0') return -1;
+    eq = strchr(line, '=');
+    if (!eq || eq == line) return -1;
+
+    *eq = '\0';
+    end = eq;
+    while (end > line && (end[-1] == ' ' || end[-1] == '\t')) {
+        end--;
+    }
+    *end = '\0';
+    if (line[0] == '\0') return -1;
+
+    *key = line;
+    *value = eq + 1;
+    return 0;
+}
+
+static int xmb_read_line(FILE *file, char *buf, size_t buf_size) {
+    size_t len;
+
+    if (!fgets(buf, (int)buf_size, file)) return -1;
+    len = strlen(buf);
+    if (len > 0 && buf[len - 1] == '\n') return 0;
+    if (len + 1 >= buf_size) {
+        int c;
+        do {
+            c = fgetc(file);
+        } while (c != '\n' && c != EOF);
+        buf[0] = '\0';
+    }
+    return 0;
+}
+
+static int xmb_host_id_ok(const char *host_id) {
+    size_t len;
+
+    if (!host_id || host_id[0] == '\0') return 0;
+    len = strlen(host_id);
+    if (len >= XMB_HOST_ID_LEN) return 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)host_id[i];
+        if (!isalnum(c) && c != '_') return 0;
+    }
+    return 1;
+}
+
+static int xmb_find_host(char ids[][XMB_HOST_ID_LEN], int count, const char *host_id) {
+    for (int i = 0; i < count; i++) {
+        if (strcmp(ids[i], host_id) == 0) return i;
+    }
+    return -1;
+}
+
+static int xmb_make_uuid(char output[37]) {
+    uuid_t uuid;
+
+    if (ps3_random_bytes(uuid, sizeof(uuid)) != 0) return -1;
+    uuid[6] = (uuid[6] & 0x0F) | 0x40;
+    uuid[8] = (uuid[8] & 0x3F) | 0x80;
+    uuid_unparse(uuid, output);
+    return 0;
+}
+
+static char *xmb_extract_xml(const char *xml, const char *tag) {
+    char start_tag[64];
+    char end_tag[64];
+    const char *start;
+    const char *end;
+    size_t len;
+    char *result;
+    int written;
+
+    if (!xml || !tag) return NULL;
+    written = snprintf(start_tag, sizeof(start_tag), "<%s>", tag);
+    if (written < 0 || (size_t)written >= sizeof(start_tag)) return NULL;
+    written = snprintf(end_tag, sizeof(end_tag), "</%s>", tag);
+    if (written < 0 || (size_t)written >= sizeof(end_tag)) return NULL;
+
+    start = strstr(xml, start_tag);
+    if (!start) return NULL;
+    start += strlen(start_tag);
+    end = strstr(start, end_tag);
+    if (!end) return NULL;
+
+    len = (size_t)(end - start);
+    result = malloc(len + 1);
+    if (!result) return NULL;
+    memcpy(result, start, len);
+    result[len] = '\0';
+    return result;
+}
+
+static int xmb_parse_applist(const char *xml, xmb_app_t *apps, int *count) {
+    const char *curr = xml;
+
+    *count = 0;
+    if (!xml) return -1;
+
+    while (curr && *count < XMB_MAX_APPS) {
+        const char *app_start = strstr(curr, "<App>");
+        const char *app_end;
+        size_t block_len;
+        char *block;
+        char *title;
+        char *id_str;
+
+        if (!app_start) app_start = strstr(curr, "<app>");
+        if (!app_start) break;
+
+        app_end = strstr(app_start, "</App>");
+        if (!app_end) app_end = strstr(app_start, "</app>");
+        if (!app_end) break;
+
+        block_len = (size_t)(app_end - app_start);
+        block = malloc(block_len + 1);
+        if (!block) return -1;
+        memcpy(block, app_start, block_len);
+        block[block_len] = '\0';
+
+        title = xmb_extract_xml(block, "AppTitle");
+        if (!title) title = xmb_extract_xml(block, "apptitle");
+        id_str = xmb_extract_xml(block, "ID");
+        if (!id_str) id_str = xmb_extract_xml(block, "id");
+
+        if (title && id_str) {
+            xmb_app_t *app = &apps[*count];
+            app->id = atoi(id_str);
+            xmb_copy_visible(app->name, sizeof(app->name), title);
+            app->asset[0] = '\0';
+            (*count)++;
+        }
+
+        free(title);
+        free(id_str);
+        free(block);
+        curr = app_end + 6;
+    }
+
+    if (*count == 0) {
+        char *id_str = xmb_extract_xml(xml, "ID");
+        if (id_str) {
+            char *title = xmb_extract_xml(xml, "AppTitle");
+            apps[0].id = atoi(id_str);
+            if (title) {
+                xmb_copy_visible(apps[0].name, sizeof(apps[0].name), title);
+            } else {
+                xmb_copy_visible(apps[0].name, sizeof(apps[0].name), "Default Host Game");
+            }
+            apps[0].asset[0] = '\0';
+            *count = 1;
+            free(title);
+            free(id_str);
+        }
+    }
+
+    return (*count > 0) ? 0 : -1;
+}
+
+static int xmb_fetch_apps(handshake_info_t *info, xmb_app_t *apps, int *count) {
+    char path[512];
+    char uuid_str[40];
+    unsigned char *response = NULL;
+    size_t response_len = 0;
+    int written;
+    int parsed;
+
+    *count = 0;
+    if (info->unique_id[0] == '\0') return -1;
+    if (xmb_make_uuid(uuid_str) != 0) return -1;
+
+    written = snprintf(path, sizeof(path), "/applist?uniqueid=%s&uuid=%s",
+                       info->unique_id, uuid_str);
+    if (written < 0 || (size_t)written >= sizeof(path)) return -1;
+    if (hv_https_get(info, path, &response, &response_len) != 0 || !response) {
+        free(response);
+        return -1;
+    }
+
+    (void)response_len;
+    parsed = xmb_parse_applist((const char *)response, apps, count);
+    free(response);
+    return parsed;
+}
+
+static int xmb_prepare_dirs(const char *host_id, char *host_dir, size_t host_dir_size) {
+    int written;
+
+    if (xmb_mkdir(XMB_USRDIR) != 0) return -1;
+    if (xmb_mkdir(XMB_ROOT) != 0) return -1;
+
+    written = snprintf(host_dir, host_dir_size, "%s/%s", XMB_ROOT, host_id);
+    if (written < 0 || (size_t)written >= host_dir_size) return -1;
+    if (xmb_mkdir(host_dir) != 0) return -1;
+    return 0;
+}
+
+static int xmb_write_host_ini(const char *host_dir, const handshake_info_t *info) {
+    char path[256];
+    char address[64];
+    char name[XMB_APP_NAME_LEN];
+    FILE *file;
+    int written;
+    int ok = 1;
+
+    written = snprintf(path, sizeof(path), "%s/host.ini", host_dir);
+    if (written < 0 || (size_t)written >= sizeof(path)) return -1;
+
+    xmb_copy_visible(address, sizeof(address), info->address);
+    if (address[0] == '\0') return -1;
+    xmb_copy_visible(name, sizeof(name), info->server_hostname);
+    if (name[0] == '\0') {
+        memcpy(name, address, sizeof(address));
+    }
+
+    file = fopen(path, "w");
+    if (!file) {
+        NLOG("XMB: failed to open %s", path);
+        return -1;
+    }
+    if (fprintf(file, "address=%s\n", address) < 0) ok = 0;
+    if (ok && fprintf(file, "name=%s\n", name) < 0) ok = 0;
+    if (xmb_finish_file(file) != 0) ok = 0;
+    return ok ? 0 : -1;
+}
+
+static int xmb_write_apps_ini(const char *host_dir, const xmb_app_t *apps, int count) {
+    char path[256];
+    FILE *file;
+    int written;
+    int ok = 1;
+
+    written = snprintf(path, sizeof(path), "%s/apps.ini", host_dir);
+    if (written < 0 || (size_t)written >= sizeof(path)) return -1;
+
+    file = fopen(path, "w");
+    if (!file) {
+        NLOG("XMB: failed to open %s", path);
+        return -1;
+    }
+    if (fprintf(file, "count=%d\n", count) < 0) ok = 0;
+    for (int i = 0; ok && i < count; i++) {
+        if (fprintf(file, "app_%d_id=%d\n", i, apps[i].id) < 0) ok = 0;
+        if (ok && fprintf(file, "app_%d_name=%s\n", i, apps[i].name) < 0) ok = 0;
+        if (ok && fprintf(file, "app_%d_asset=%s\n", i, apps[i].asset) < 0) ok = 0;
+    }
+    if (xmb_finish_file(file) != 0) ok = 0;
+    return ok ? 0 : -1;
+}
+
+static int xmb_load_hosts(char ids[][XMB_HOST_ID_LEN], int cap, int *count) {
+    uint8_t used[XMB_MAX_HOSTS];
+    FILE *file;
+    char line[256];
+
+    if (cap > XMB_MAX_HOSTS) cap = XMB_MAX_HOSTS;
+    memset(ids, 0, (size_t)cap * XMB_HOST_ID_LEN);
+    memset(used, 0, sizeof(used));
+    *count = 0;
+
+    file = fopen(XMB_HOSTS_INI, "r");
+    if (!file) {
+        return (errno == ENOENT) ? 0 : -1;
+    }
+
+    while (xmb_read_line(file, line, sizeof(line)) == 0) {
+        char *key;
+        char *value;
+        char expect[32];
+        int idx;
+        int written;
+
+        xmb_trim_line(line);
+        if (line[0] == '\0' || line[0] == '#' || line[0] == ';') continue;
+        if (xmb_split_ini(line, &key, &value) != 0) continue;
+        if (sscanf(key, "host_%d", &idx) != 1) continue;
+        written = snprintf(expect, sizeof(expect), "host_%d", idx);
+        if (written < 0 || (size_t)written >= sizeof(expect)) continue;
+        if (strcmp(key, expect) != 0) continue;
+        if (idx < 0 || idx >= cap) continue;
+        if (!xmb_host_id_ok(value)) continue;
+
+        memcpy(ids[idx], value, strlen(value) + 1);
+        used[idx] = 1;
+    }
+
+    if (ferror(file)) {
+        fclose(file);
+        return -1;
+    }
+    fclose(file);
+
+    for (int i = 0; i < cap; i++) {
+        int duplicate = 0;
+        if (!used[i]) continue;
+        for (int j = 0; j < *count; j++) {
+            if (strcmp(ids[j], ids[i]) == 0) {
+                duplicate = 1;
+                break;
+            }
+        }
+        if (duplicate) continue;
+        if (*count != i) memcpy(ids[*count], ids[i], XMB_HOST_ID_LEN);
+        (*count)++;
+    }
+    return 0;
+}
+
+static int xmb_write_hosts(char ids[][XMB_HOST_ID_LEN], int count) {
+    FILE *file;
+    int ok = 1;
+
+    if (xmb_mkdir(XMB_USRDIR) != 0 || xmb_mkdir(XMB_ROOT) != 0) return -1;
+
+    file = fopen(XMB_HOSTS_INI, "w");
+    if (!file) {
+        NLOG("XMB: failed to open %s", XMB_HOSTS_INI);
+        return -1;
+    }
+    if (fprintf(file, "count=%d\n", count) < 0) ok = 0;
+    for (int i = 0; ok && i < count; i++) {
+        if (fprintf(file, "host_%d=%s\n", i, ids[i]) < 0) ok = 0;
+    }
+    if (xmb_finish_file(file) != 0) ok = 0;
+    return ok ? 0 : -1;
+}
+
+static int xmb_upsert_host(const char *host_id) {
+    char ids[XMB_MAX_HOSTS][XMB_HOST_ID_LEN];
+    int count = 0;
+
+    if (xmb_load_hosts(ids, XMB_MAX_HOSTS, &count) != 0) {
+        NLOG("XMB: could not read hosts.ini; leaving it unchanged");
+        return -1;
+    }
+    if (xmb_find_host(ids, count, host_id) < 0) {
+        if (count >= XMB_MAX_HOSTS) {
+            NLOG("XMB: hosts.ini is full; not adding '%s'", host_id);
+            return -1;
+        }
+        memcpy(ids[count], host_id, strlen(host_id) + 1);
+        count++;
+    }
+    return xmb_write_hosts(ids, count);
+}
+
+static void xmb_unlink_ini(const char *host_dir, const char *name) {
+    char path[256];
+    int written = snprintf(path, sizeof(path), "%s/%s", host_dir, name);
+    if (written < 0 || (size_t)written >= sizeof(path)) return;
+    unlink(path);
+}
+
+static void xmb_remove_host_id(const char *host_id) {
+    char ids[XMB_MAX_HOSTS][XMB_HOST_ID_LEN];
+    int count = 0;
+    int idx;
+
+    if (xmb_load_hosts(ids, XMB_MAX_HOSTS, &count) != 0) {
+        NLOG("XMB: could not read hosts.ini while removing '%s'", host_id);
+        return;
+    }
+
+    idx = xmb_find_host(ids, count, host_id);
+    if (idx < 0) return;
+
+    for (int i = idx; i < count - 1; i++) {
+        memcpy(ids[i], ids[i + 1], XMB_HOST_ID_LEN);
+    }
+    count--;
+    if (xmb_write_hosts(ids, count) != 0) {
+        NLOG("XMB: failed to update hosts.ini while removing '%s'", host_id);
+    }
+}
+
+int hv_sync_xmb_catalog(handshake_info_t *info) {
+    xmb_app_t *apps = NULL;
+    char host_id[XMB_HOST_ID_LEN];
+    char host_dir[256];
+    int count = 0;
+    int result = -1;
+
+    if (!info || info->address[0] == '\0') return -1;
+    if (hv_build_host_id(info->address, host_id, sizeof(host_id)) != 0) return -1;
+
+    apps = calloc((size_t)XMB_MAX_APPS, sizeof(*apps));
+    if (!apps) return -1;
+
+    if (xmb_fetch_apps(info, apps, &count) != 0) {
+        NLOG("XMB: app list fetch failed for %s", info->address);
+        goto cleanup;
+    }
+    if (xmb_prepare_dirs(host_id, host_dir, sizeof(host_dir)) != 0) goto cleanup;
+    if (xmb_write_host_ini(host_dir, info) != 0) goto cleanup;
+    if (xmb_write_apps_ini(host_dir, apps, count) != 0) goto cleanup;
+    if (xmb_upsert_host(host_id) != 0) goto cleanup;
+
+    NLOG("XMB catalog written for %s (%d apps)", info->address, count);
+    result = 0;
+
+cleanup:
+    free(apps);
+    return result;
+}
+
+void xmb_catalog_remove_host(const char *address) {
+    char host_id[XMB_HOST_ID_LEN];
+    char host_dir[256];
+    int written;
+
+    if (!address || address[0] == '\0') return;
+    if (hv_build_host_id(address, host_id, sizeof(host_id)) != 0) return;
+
+    xmb_remove_host_id(host_id);
+
+    written = snprintf(host_dir, sizeof(host_dir), "%s/%s", XMB_ROOT, host_id);
+    if (written < 0 || (size_t)written >= sizeof(host_dir)) return;
+
+    xmb_unlink_ini(host_dir, "host.ini");
+    xmb_unlink_ini(host_dir, "apps.ini");
+    rmdir(host_dir);
+}
