@@ -744,18 +744,19 @@ static void xmb_fill_assets(handshake_info_t *info, const char *host_dir,
     }
 }
 
-static void xmb_remove_host_id(const char *host_id) {
+/** 0 when host_id is absent from a successfully published hosts.ini. */
+static int xmb_remove_host_id(const char *host_id) {
     char ids[XMB_MAX_HOSTS][XMB_HOST_ID_LEN];
     int count = 0;
     int idx;
 
     if (xmb_load_hosts(ids, XMB_MAX_HOSTS, &count) != 0) {
         NLOG("XMB: could not read hosts.ini while removing '%s'", host_id);
-        return;
+        return -1;
     }
 
     idx = xmb_find_host(ids, count, host_id);
-    if (idx < 0) return;
+    if (idx < 0) return 0;
 
     for (int i = idx; i < count - 1; i++) {
         memcpy(ids[i], ids[i + 1], XMB_HOST_ID_LEN);
@@ -763,7 +764,9 @@ static void xmb_remove_host_id(const char *host_id) {
     count--;
     if (xmb_write_hosts(ids, count) != 0) {
         NLOG("XMB: failed to update hosts.ini while removing '%s'", host_id);
+        return -1;
     }
+    return 0;
 }
 
 int hv_sync_xmb_catalog(handshake_info_t *info) {
@@ -809,10 +812,9 @@ void xmb_catalog_remove_host(const char *address) {
     if (!address || address[0] == '\0') return;
     if (hv_build_host_id(address, host_id, sizeof(host_id)) != 0) return;
 
-    xmb_remove_host_id(host_id);
-
     written = snprintf(host_dir, sizeof(host_dir), "%s/%s", XMB_ROOT, host_id);
     if (written < 0 || (size_t)written >= sizeof(host_dir)) return;
+    if (xmb_remove_host_id(host_id) != 0) return;
 
     xmb_unlink_saved_assets(host_dir);
     xmb_unlink_ini(host_dir, "host.ini");
