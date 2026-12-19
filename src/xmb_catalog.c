@@ -495,6 +495,7 @@ static const char *xmb_image_ext(const unsigned char *body, size_t len) {
     return NULL;
 }
 
+/** Write a temporary image. A short write unlinks only path, never the published asset. */
 static int xmb_write_binary(const char *path, const void *data, size_t len) {
     FILE *file = fopen(path, "wb");
     int ok = 1;
@@ -506,9 +507,21 @@ static int xmb_write_binary(const char *path, const void *data, size_t len) {
     return ok ? 0 : -1;
 }
 
-/** Drop asset files named by the current apps.ini. Names that are not
+static void xmb_unlink_asset_file(const char *host_dir, const char *name, void *ctx) {
+    char asset_path[256];
+    int written;
+
+    (void)ctx;
+    written = snprintf(asset_path, sizeof(asset_path), "%s/%s", host_dir, name);
+    if (written < 0 || (size_t)written >= sizeof(asset_path)) return;
+    unlink(asset_path);
+}
+
+/** Visit asset basenames named by the current apps.ini. Names that are not
  *  "<id>.png" or "<id>.jpg" are ignored so a bad value cannot escape host_dir. */
-static void xmb_unlink_saved_assets(const char *host_dir) {
+static void xmb_each_saved_asset(const char *host_dir,
+                                 void (*visit)(const char *host_dir, const char *name, void *ctx),
+                                 void *ctx) {
     char ini_path[256];
     char line[256];
     FILE *file;
@@ -524,7 +537,6 @@ static void xmb_unlink_saved_assets(const char *host_dir) {
         char *key;
         char *value;
         char expect[32];
-        char asset_path[256];
         int idx;
 
         xmb_trim_line(line);
@@ -535,12 +547,58 @@ static void xmb_unlink_saved_assets(const char *host_dir) {
         if (written < 0 || (size_t)written >= sizeof(expect)) continue;
         if (strcmp(key, expect) != 0) continue;
         if (!xmb_asset_name_ok(value)) continue;
-
-        written = snprintf(asset_path, sizeof(asset_path), "%s/%s", host_dir, value);
-        if (written < 0 || (size_t)written >= sizeof(asset_path)) continue;
-        unlink(asset_path);
+        visit(host_dir, value, ctx);
     }
     fclose(file);
+}
+
+static void xmb_unlink_saved_assets(const char *host_dir) {
+    xmb_each_saved_asset(host_dir, xmb_unlink_asset_file, NULL);
+}
+
+typedef struct {
+    char (*names)[XMB_ASSET_LEN];
+    int cap;
+    int count;
+} xmb_asset_mem_t;
+
+static void xmb_remember_one(const char *host_dir, const char *name, void *ctx) {
+    xmb_asset_mem_t *mem = ctx;
+    size_t len;
+
+    (void)host_dir;
+    if (!mem || mem->count >= mem->cap) return;
+    len = strlen(name);
+    if (len == 0 || len >= XMB_ASSET_LEN) return;
+    memcpy(mem->names[mem->count], name, len + 1);
+    mem->count++;
+}
+
+static int xmb_remember_assets(const char *host_dir, char names[][XMB_ASSET_LEN], int cap) {
+    xmb_asset_mem_t mem;
+
+    mem.names = names;
+    mem.cap = cap;
+    mem.count = 0;
+    xmb_each_saved_asset(host_dir, xmb_remember_one, &mem);
+    return mem.count;
+}
+
+static int xmb_asset_still_named(const xmb_app_t *apps, int count, const char *name) {
+    for (int i = 0; i < count; i++) {
+        if (strcmp(apps[i].asset, name) == 0) return 1;
+    }
+    return 0;
+}
+
+static void xmb_drop_retired_assets(const char *host_dir,
+                                    char names[][XMB_ASSET_LEN], int old_count,
+                                    const xmb_app_t *apps, int app_count) {
+    for (int i = 0; i < old_count; i++) {
+        if (!xmb_asset_name_ok(names[i])) continue;
+        if (xmb_asset_still_named(apps, app_count, names[i])) continue;
+        xmb_unlink_asset_file(host_dir, names[i], NULL);
+    }
 }
 
 static int xmb_download_asset(handshake_info_t *info, const char *host_dir,
@@ -548,7 +606,9 @@ static int xmb_download_asset(handshake_info_t *info, const char *host_dir,
     char uuid_str[40];
     char url[512];
     char filename[XMB_ASSET_LEN];
+    char temp_name[XMB_ASSET_LEN];
     char path[256];
+    char temp_path[256];
     unsigned char *response = NULL;
     size_t response_len = 0;
     const unsigned char *body;
@@ -585,13 +645,28 @@ static int xmb_download_asset(handshake_info_t *info, const char *host_dir,
         return -1;
     }
 
+    written = snprintf(temp_name, sizeof(temp_name), ".xmb_%d.part", app_id);
+    if (written < 0 || (size_t)written >= sizeof(temp_name) || xmb_asset_name_ok(temp_name)) {
+        free(response);
+        return -1;
+    }
+    written = snprintf(temp_path, sizeof(temp_path), "%s/%s", host_dir, temp_name);
+    if (written < 0 || (size_t)written >= sizeof(temp_path)) {
+        free(response);
+        return -1;
+    }
     written = snprintf(path, sizeof(path), "%s/%s", host_dir, filename);
     if (written < 0 || (size_t)written >= sizeof(path)) {
         free(response);
         return -1;
     }
 
-    if (xmb_write_binary(path, body, body_len) != 0) {
+    if (xmb_write_binary(temp_path, body, body_len) != 0) {
+        free(response);
+        return -1;
+    }
+    if (rename(temp_path, path) != 0) {
+        unlink(temp_path);
         free(response);
         return -1;
     }
@@ -603,7 +678,6 @@ static int xmb_download_asset(handshake_info_t *info, const char *host_dir,
 /** A missing or unrecognized image leaves that app's asset empty. */
 static void xmb_fill_assets(handshake_info_t *info, const char *host_dir,
                             xmb_app_t *apps, int count) {
-    xmb_unlink_saved_assets(host_dir);
     for (int i = 0; i < count; i++) {
         if (xmb_download_asset(info, host_dir, apps[i].id,
                                apps[i].asset, sizeof(apps[i].asset)) != 0) {
@@ -637,8 +711,10 @@ static void xmb_remove_host_id(const char *host_id) {
 
 int hv_sync_xmb_catalog(handshake_info_t *info) {
     xmb_app_t *apps = NULL;
+    char old_assets[XMB_MAX_APPS][XMB_ASSET_LEN];
     char host_id[XMB_HOST_ID_LEN];
     char host_dir[256];
+    int old_asset_count = 0;
     int count = 0;
     int result = -1;
 
@@ -653,9 +729,11 @@ int hv_sync_xmb_catalog(handshake_info_t *info) {
         goto cleanup;
     }
     if (xmb_prepare_dirs(host_id, host_dir, sizeof(host_dir)) != 0) goto cleanup;
+    old_asset_count = xmb_remember_assets(host_dir, old_assets, XMB_MAX_APPS);
     if (xmb_write_host_ini(host_dir, info) != 0) goto cleanup;
     xmb_fill_assets(info, host_dir, apps, count);
     if (xmb_write_apps_ini(host_dir, apps, count) != 0) goto cleanup;
+    xmb_drop_retired_assets(host_dir, old_assets, old_asset_count, apps, count);
     if (xmb_upsert_host(host_id) != 0) goto cleanup;
 
     NLOG("XMB catalog written for %s (%d apps)", info->address, count);
