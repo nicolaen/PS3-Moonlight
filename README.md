@@ -41,7 +41,7 @@ Moonlight PS3 is an open-source PlayStation 3 client for NVIDIA GameStream and S
 | **Back / Exit to XMB (with Confirmation)** | Circle (◯) | Escape / Right Click |
 | **Open On-Screen Keyboard (OSK)** | Cross (✕) on Host IP row | Physical Keyboard Direct Entry |
 | **Toggle Settings Values** | Left / Right / Cross | Left / Right / Enter |
-| **Emergency Stream Abort** | `Select + Start + L3 + R3` | `Ctrl + Shift + Alt + Q` |
+| **Emergency Stream Abort** | `D-pad Left + Circle + L2 + R2` | `Ctrl + Shift + Alt + Q` |
 
 ---
 

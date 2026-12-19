@@ -201,11 +201,12 @@ static int moonlight_run_stream(handshake_info_t *hinfo, const char *address,
     while (ui_is_running() && connection_is_ready() && ui_get_state() == UI_STATE_STREAMING) {
       sysUtilCheckCallback();
 
-      // Check for emergency exit key combination (Select + Start + L3 + R3)
+      /* D-pad Left + Circle + L2 + R2. Triggers are analog; a half press counts. */
       ps3_pad_state_t pad;
       ps3input_get_data(&pad);
-      int exit_combo = PLAY_FLAG | BACK_FLAG | LS_CLK_FLAG | RS_CLK_FLAG;
-      if ((pad.buttons_down & exit_combo) == exit_combo) {
+      int exit_buttons = LEFT_FLAG | B_FLAG;
+      if ((pad.buttons_down & exit_buttons) == exit_buttons &&
+          pad.lt >= 0x80 && pad.rt >= 0x80) {
         if (g_xmb_direct_launch) {
           NLOG("Emergency exit combo pressed. Leaving for the XMB.");
           break;

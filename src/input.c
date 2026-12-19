@@ -375,6 +375,7 @@ static void input_loop(void *arg) {
             int combined_down = 0;
             int combined_pressed = 0;
             short ui_lx = 0, ui_ly = 0, ui_rx = 0, ui_ry = 0;
+            unsigned char ui_lt = 0, ui_rt = 0;
             int primary_stick_set = 0;
 
             for (int i = 0; i < PS3_MAX_CONTROLLERS; i++) {
@@ -394,6 +395,8 @@ static void input_loop(void *arg) {
                     }
                     combined_down |= ports[i].buttons;
                     combined_pressed |= (ports[i].buttons & ~prev_buttons[i]);
+                    if (ports[i].lt > ui_lt) ui_lt = ports[i].lt;
+                    if (ports[i].rt > ui_rt) ui_rt = ports[i].rt;
                     prev_buttons[i] = ports[i].buttons;
                     if (!primary_stick_set) {
                         ui_lx = ports[i].lx;
@@ -420,6 +423,8 @@ static void input_loop(void *arg) {
             g_pad_state.ly = ui_ly;
             g_pad_state.rx = ui_rx;
             g_pad_state.ry = ui_ry;
+            g_pad_state.lt = ui_lt;
+            g_pad_state.rt = ui_rt;
             for (int i = 0; i < PS3_MAX_CONTROLLERS; i++) {
                 rumble_local[i] = g_rumble_pending[i];
                 g_rumble_pending[i].dirty = 0;
