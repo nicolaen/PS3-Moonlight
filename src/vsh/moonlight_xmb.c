@@ -311,8 +311,8 @@ static int ml_next_line(const char **cursor, char *line, u32 cap)
         s++;
     }
     if (*s == '\n') s++;
-    line[0] = '\0';
-    if (!too_long) line[i] = '\0';
+    if (too_long) line[0] = '\0';
+    else line[i] = '\0';
     *cursor = s;
     return 0;
 }
