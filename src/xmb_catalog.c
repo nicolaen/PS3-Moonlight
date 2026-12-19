@@ -433,6 +433,164 @@ static void xmb_unlink_ini(const char *host_dir, const char *name) {
     unlink(path);
 }
 
+static int xmb_asset_name_ok(const char *name) {
+    size_t i = 0;
+
+    if (!name || name[0] == '\0') return 0;
+    if (name[0] == '-') {
+        if (!isdigit((unsigned char)name[1])) return 0;
+        i = 1;
+    }
+    if (!isdigit((unsigned char)name[i])) return 0;
+    while (isdigit((unsigned char)name[i])) i++;
+    if (i == 0 || i > 11) return 0;
+    return strcmp(name + i, ".png") == 0 || strcmp(name + i, ".jpg") == 0;
+}
+
+static const unsigned char *xmb_http_body(const unsigned char *data, size_t len,
+                                          size_t *body_len) {
+    if (!data || !body_len || len < 4) return NULL;
+
+    for (size_t i = 0; i + 4 <= len; i++) {
+        if (data[i] == '\r' && data[i + 1] == '\n' &&
+            data[i + 2] == '\r' && data[i + 3] == '\n') {
+            *body_len = len - (i + 4);
+            return data + (i + 4);
+        }
+    }
+    return NULL;
+}
+
+static const char *xmb_image_ext(const unsigned char *body, size_t len) {
+    if (len >= 4 &&
+        body[0] == 0x89 && body[1] == 0x50 &&
+        body[2] == 0x4E && body[3] == 0x47) {
+        return "png";
+    }
+    if (len >= 3 && body[0] == 0xFF && body[1] == 0xD8 && body[2] == 0xFF) {
+        return "jpg";
+    }
+    return NULL;
+}
+
+static int xmb_write_binary(const char *path, const void *data, size_t len) {
+    FILE *file = fopen(path, "wb");
+    int ok = 1;
+
+    if (!file) return -1;
+    if (len > 0 && fwrite(data, 1, len, file) != len) ok = 0;
+    if (xmb_finish_file(file) != 0) ok = 0;
+    if (!ok) unlink(path);
+    return ok ? 0 : -1;
+}
+
+/** Drop asset files named by the current apps.ini. Names that are not
+ *  "<id>.png" or "<id>.jpg" are ignored so a bad value cannot escape host_dir. */
+static void xmb_unlink_saved_assets(const char *host_dir) {
+    char ini_path[256];
+    char line[256];
+    FILE *file;
+    int written;
+
+    written = snprintf(ini_path, sizeof(ini_path), "%s/apps.ini", host_dir);
+    if (written < 0 || (size_t)written >= sizeof(ini_path)) return;
+
+    file = fopen(ini_path, "r");
+    if (!file) return;
+
+    while (xmb_read_line(file, line, sizeof(line)) == 0) {
+        char *key;
+        char *value;
+        char expect[32];
+        char asset_path[256];
+        int idx;
+
+        xmb_trim_line(line);
+        if (line[0] == '\0' || line[0] == '#' || line[0] == ';') continue;
+        if (xmb_split_ini(line, &key, &value) != 0) continue;
+        if (sscanf(key, "app_%d_asset", &idx) != 1 || idx < 0) continue;
+        written = snprintf(expect, sizeof(expect), "app_%d_asset", idx);
+        if (written < 0 || (size_t)written >= sizeof(expect)) continue;
+        if (strcmp(key, expect) != 0) continue;
+        if (!xmb_asset_name_ok(value)) continue;
+
+        written = snprintf(asset_path, sizeof(asset_path), "%s/%s", host_dir, value);
+        if (written < 0 || (size_t)written >= sizeof(asset_path)) continue;
+        unlink(asset_path);
+    }
+    fclose(file);
+}
+
+static int xmb_download_asset(handshake_info_t *info, const char *host_dir,
+                              int app_id, char *asset, size_t asset_size) {
+    char uuid_str[40];
+    char url[512];
+    char filename[XMB_ASSET_LEN];
+    char path[256];
+    unsigned char *response = NULL;
+    size_t response_len = 0;
+    const unsigned char *body;
+    size_t body_len = 0;
+    const char *ext;
+    int written;
+
+    if (!asset || asset_size == 0) return -1;
+    asset[0] = '\0';
+    if (info->unique_id[0] == '\0') return -1;
+    if (xmb_make_uuid(uuid_str) != 0) return -1;
+
+    written = snprintf(url, sizeof(url),
+                       "/appasset?uniqueid=%s&uuid=%s&appid=%d&AssetType=2&AssetIdx=0",
+                       info->unique_id, uuid_str, app_id);
+    if (written < 0 || (size_t)written >= sizeof(url)) return -1;
+
+    if (hv_https_get(info, url, &response, &response_len) != 0 || !response) {
+        free(response);
+        return -1;
+    }
+
+    body = xmb_http_body(response, response_len, &body_len);
+    ext = body ? xmb_image_ext(body, body_len) : NULL;
+    if (!ext) {
+        free(response);
+        return -1;
+    }
+
+    written = snprintf(filename, sizeof(filename), "%d.%s", app_id, ext);
+    if (written < 0 || (size_t)written >= sizeof(filename) ||
+        (size_t)written >= asset_size || !xmb_asset_name_ok(filename)) {
+        free(response);
+        return -1;
+    }
+
+    written = snprintf(path, sizeof(path), "%s/%s", host_dir, filename);
+    if (written < 0 || (size_t)written >= sizeof(path)) {
+        free(response);
+        return -1;
+    }
+
+    if (xmb_write_binary(path, body, body_len) != 0) {
+        free(response);
+        return -1;
+    }
+    free(response);
+    memcpy(asset, filename, strlen(filename) + 1);
+    return 0;
+}
+
+/** A missing or unrecognized image leaves that app's asset empty. */
+static void xmb_fill_assets(handshake_info_t *info, const char *host_dir,
+                            xmb_app_t *apps, int count) {
+    xmb_unlink_saved_assets(host_dir);
+    for (int i = 0; i < count; i++) {
+        if (xmb_download_asset(info, host_dir, apps[i].id,
+                               apps[i].asset, sizeof(apps[i].asset)) != 0) {
+            apps[i].asset[0] = '\0';
+            NLOG("XMB: box art unavailable for app %d", apps[i].id);
+        }
+    }
+}
+
 static void xmb_remove_host_id(const char *host_id) {
     char ids[XMB_MAX_HOSTS][XMB_HOST_ID_LEN];
     int count = 0;
@@ -474,6 +632,7 @@ int hv_sync_xmb_catalog(handshake_info_t *info) {
     }
     if (xmb_prepare_dirs(host_id, host_dir, sizeof(host_dir)) != 0) goto cleanup;
     if (xmb_write_host_ini(host_dir, info) != 0) goto cleanup;
+    xmb_fill_assets(info, host_dir, apps, count);
     if (xmb_write_apps_ini(host_dir, apps, count) != 0) goto cleanup;
     if (xmb_upsert_host(host_id) != 0) goto cleanup;
 
@@ -498,6 +657,7 @@ void xmb_catalog_remove_host(const char *address) {
     written = snprintf(host_dir, sizeof(host_dir), "%s/%s", XMB_ROOT, host_id);
     if (written < 0 || (size_t)written >= sizeof(host_dir)) return;
 
+    xmb_unlink_saved_assets(host_dir);
     xmb_unlink_ini(host_dir, "host.ini");
     xmb_unlink_ini(host_dir, "apps.ini");
     rmdir(host_dir);

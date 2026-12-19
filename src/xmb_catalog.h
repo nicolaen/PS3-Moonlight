@@ -3,7 +3,7 @@
 
 #include "handshake.h"
 
-/** Write the XMB Games cache for this paired host.
+/** Write the XMB Games cache for this paired host, including box art.
  *  A failure must not affect connect or the in-app UI. */
 int hv_sync_xmb_catalog(handshake_info_t *info);
 
