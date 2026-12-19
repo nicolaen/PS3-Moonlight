@@ -148,14 +148,16 @@ $(BUILD)/obj_vsh/prx_param.o: src/vsh/prx_param.S
 	$(CC) -x assembler-with-cpp -c $< -o $@
 
 $(BUILD)/moonlight_xmb.elf: $(BUILD)/obj_vsh/moonlight_xmb.o $(BUILD)/obj_vsh/prx_param.o
-	$(CC) $^ -nostartfiles -nostdlib -Wl,--no-undefined -T src/vsh/prx.ld -L$(PS3DEV)/ppu/lib -llv2 -lgcc -o $@
+	$(CC) $^ -nostartfiles -nostdlib -Wl,-q -Wl,--no-toc-optimize -Wl,--no-undefined -T src/vsh/prx.ld -L$(PS3DEV)/ppu/lib -llv2 -lgcc -o $@
 
+# prx_image.py reads the unstripped -Wl,-q relocations. The relocation blob is
+# not a section, so the image is not ppu-stripped. sprxlinker is not run; the
+# loader binds any liblv2 imports from .lib.stub.
 $(VSH_SPRX): $(BUILD)/moonlight_xmb.elf
 	@mkdir -p $(BUILD)
-	$(PS3DEV)/ppu/bin/ppu-strip $< -o $(BUILD)/moonlight_xmb.strip.elf
-	$(PS3DEV)/bin/sprxlinker $(BUILD)/moonlight_xmb.strip.elf
-	$(PS3DEV)/bin/make_self $(BUILD)/moonlight_xmb.strip.elf $@
-	$(PS3DEV)/bin/fself $(BUILD)/moonlight_xmb.strip.elf $(BUILD)/moonlight_xmb.fake.self
+	python3 src/vsh/prx_image.py $< $(BUILD)/moonlight_xmb.mod.elf
+	$(PS3DEV)/bin/make_self $(BUILD)/moonlight_xmb.mod.elf $@
+	$(PS3DEV)/bin/fself $(BUILD)/moonlight_xmb.mod.elf $(BUILD)/moonlight_xmb.fake.self
 endif
 
 # Build only Retail Release PKG
