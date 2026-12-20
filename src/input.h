@@ -7,6 +7,7 @@ typedef struct {
     int buttons_down;    // Buttons currently pressed this frame
     int buttons_pressed; // Buttons that just transitioned to pressed
     short ly, lx, ry, rx;
+    unsigned char lt, rt; // L2 / R2, 0..255, max across connected pads
 } ps3_pad_state_t;
 
 void ps3input_start();

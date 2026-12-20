@@ -23,6 +23,7 @@
 #include "uuid.h"
 #include "net_logger.h"
 #include "handshake.h"
+#include "xmb_catalog.h"
 /* Native PPU PolarSSL SHA-256 for pairing and certificate fingerprint verification.
  * Runs during initial handshake on PPE in microseconds without holding an SPE core. */
 static inline void handshake_sha256(const unsigned char *in, size_t len, unsigned char out[32]) {
@@ -384,6 +385,24 @@ cleanup:
     return result;
 }
 
+int hv_https_get(handshake_info_t *info, const char *url_path,
+                 unsigned char **out, size_t *out_len) {
+    struct string response = {0};
+
+    if (!info || !url_path || !out || !out_len) return -1;
+    *out = NULL;
+    *out_len = 0;
+
+    if (ps3_https_request(info, url_path, &response) != 0 || !response.ptr) {
+        free(response.ptr);
+        return -1;
+    }
+
+    *out = (unsigned char *)response.ptr;
+    *out_len = response.len;
+    return 0;
+}
+
 // Plain HTTP request (no SSL) for initial pairing steps
 // Sunshine's /pair endpoint is also available on plain HTTP port 47989
 static int ps3_http_request(handshake_info_t *info, const char *url_path, struct string *response) {
@@ -561,11 +580,11 @@ cleanup:
     return result;
 }
 
-#define USRDIR_BASE_PATH "/dev_hdd0/game/MNLT00001/USRDIR"
-#define CERTS_BASE_PATH  "/dev_hdd0/game/MNLT00001/USRDIR/certs"
+#define USRDIR_BASE_PATH "/dev_hdd0/game/MNLTENH01/USRDIR"
+#define CERTS_BASE_PATH  "/dev_hdd0/game/MNLTENH01/USRDIR/certs"
 
 /** Sanitize a host IP or hostname into a filesystem-safe directory identifier. */
-static int hv_build_host_id(const char *address, char *host_id, size_t host_id_size) {
+int hv_build_host_id(const char *address, char *host_id, size_t host_id_size) {
     if (!address || address[0] == '\0' || !host_id || host_id_size == 0) return -1;
 
     size_t len = strlen(address);
@@ -681,7 +700,7 @@ int hv_host_has_cert(const char *address) {
     return 0;
 }
 
-/** Delete all per-host certificates, private keys, uniqueid, and directory for a removed host. */
+/** Delete per-host credentials and the XMB catalog folder for a removed host. */
 int hv_delete_host_credentials(const char *address) {
     char host_id[64], host_dir[256], cert_path[256], key_path[256], id_path[256], hash_path[256];
     if (hv_build_host_paths(address,
@@ -704,6 +723,8 @@ int hv_delete_host_credentials(const char *address) {
     if (snprintf(legacy_hash, sizeof(legacy_hash), "%s/server-%s.sha256", USRDIR_BASE_PATH, host_id) < (int)sizeof(legacy_hash)) {
         unlink(legacy_hash);
     }
+
+    xmb_catalog_remove_host(address);
 
     NLOG("Deleted per-host credentials directory for '%s' (%s)", address, host_dir);
     return 0;

@@ -7,8 +7,8 @@
 export PS3DEV	?= $(CURDIR)/ps3dev
 export PSL1GHT	?= $(PS3DEV)
 
-TITLE		:= Moonlight PS3
-APPID		:= MNLT00001
+TITLE		:= Moonlight Enhanced
+APPID		:= MNLTENH01
 CONTENTID	:= UP0001-$(APPID)_00-0000000000000000
 ICON0		:= ICON0.PNG
 SFOXML		:= sfo.xml
@@ -36,14 +36,31 @@ SDK_TAR		:= $(SDK_ASSET)
 
 CC		:= $(PS3DEV)/ppu/bin/ppu-gcc
 
+# Newer PSL1GHT provides make_sprx and vsh/plugin.h. The pinned SDK does not,
+# so the rules below fall back to a resident SPRX signed with make_self.
+# fself bus-errors on that PRX image and the package does not install its output.
+MOONLIGHT_VSH_SDK := 0
+ifneq ($(wildcard $(PS3DEV)/ppu/include/vsh/plugin.h),)
+ifeq ($(SELF_SPRX),make_sprx)
+MOONLIGHT_VSH_SDK := 1
+endif
+endif
+
+VSH_CFLAGS		:= -mcpu=cell -mstrict-align -O2 -Wall -Wextra -Werror=implicit-function-declaration -fno-builtin -fno-asynchronous-unwind-tables -fno-unwind-tables -MMD -MP -I$(PS3DEV)/ppu/include -I./src/vsh
+ifeq ($(MOONLIGHT_VSH_SDK),1)
+VSH_CFLAGS		+= -DMOONLIGHT_VSH_SDK=1
+endif
+
 TARGET			:= moonlight-ps3
 TARGET_DEBUG		:= $(TARGET)-debug
 BUILD			:= build
+VSH_SPRX		:= $(BUILD)/moonlight_xmb.sprx
+LAUNCH_SELF		:= $(BUILD)/xmb_launch.self
 TIMESTAMP		:= $(shell date +%Y%m%d_%H%M%S)
 OUT_PKG			:= $(BUILD)/$(TARGET)-$(TIMESTAMP).pkg
 OUT_DEBUG_PKG		:= $(BUILD)/$(TARGET)-debug-$(TIMESTAMP).pkg
 
-CFILES			:= src/main.c src/ui.c src/video.c src/ps3_compat.c src/random.c src/net_logger.c src/openssl_compat.c src/connection.c src/input.c src/audio.c src/handshake.c src/spu_opus_bridge.c
+CFILES			:= src/main.c src/ui.c src/video.c src/ps3_compat.c src/random.c src/net_logger.c src/openssl_compat.c src/connection.c src/input.c src/audio.c src/handshake.c src/xmb_catalog.c src/spu_opus_bridge.c
 RETAIL_OFILES		:= $(patsubst src/%.c, $(BUILD)/obj/%.o, $(CFILES))
 DEBUG_OFILES		:= $(patsubst src/%.c, $(BUILD)/obj_debug/%.o, $(CFILES))
 
@@ -95,6 +112,7 @@ $(TARGET_DEBUG).elf: check_debug_deps $(DEBUG_OFILES) $(SPU_DEBUG_OBJ) $(LIBCOMM
 
 -include $(RETAIL_OFILES:.o=.d)
 -include $(DEBUG_OFILES:.o=.d)
+-include $(BUILD)/obj_vsh/moonlight_xmb.d
 
 $(BUILD)/obj/%.o: src/%.c
 	@mkdir -p $(BUILD)/obj
@@ -103,6 +121,58 @@ $(BUILD)/obj/%.o: src/%.c
 $(BUILD)/obj_debug/%.o: src/%.c
 	@mkdir -p $(BUILD)/obj_debug
 	$(CC) $(DEBUG_CFLAGS) -c $< -o $@
+
+# VSH plugin. Not part of the EBOOT CFILES list: a VSH SPRX cannot link the game.
+$(BUILD)/obj_vsh/moonlight_xmb.o: src/vsh/moonlight_xmb.c
+	@mkdir -p $(BUILD)/obj_vsh
+	$(CC) $(VSH_CFLAGS) -c $< -o $@
+
+ifeq ($(MOONLIGHT_VSH_SDK),1)
+VSH_SDK_LDFLAGS := -nostartfiles -nostdlib -Wl,-q -Wl,--no-toc-optimize -Wl,--gc-sections -Wl,--no-undefined -T $(PRX_LDSCRIPT) -L$(PS3DEV)/ppu/lib -llv2 -lvsh -lgcc
+
+$(BUILD)/moonlight_xmb.prx.elf: $(BUILD)/obj_vsh/moonlight_xmb.o
+	$(CC) $< $(PRX_CRT) $(VSH_SDK_LDFLAGS) -o $@
+	@if $(PS3DEV)/ppu/bin/ppu-nm $@ | grep -q ' __syscalls$$'; then \
+		echo "linking moonlight_xmb.prx.elf (with newlib support)"; \
+		$(CC) $< $(PRX_CRT) $(PRX_LIBC) $(VSH_SDK_LDFLAGS) -lrt -o $@; \
+	fi
+
+$(BUILD)/moonlight_xmb.prx: $(BUILD)/moonlight_xmb.prx.elf
+	@mkdir -p $(BUILD)
+	$(PS3DEV)/bin/$(PRXGEN) build $< -o $@ -q
+	$(PS3DEV)/bin/$(PRXGEN) check $@ > $(BUILD)/moonlight_xmb.prx.check || { cat $(BUILD)/moonlight_xmb.prx.check; rm -f $@; exit 1; }
+
+$(VSH_SPRX): $(BUILD)/moonlight_xmb.prx
+	$(PS3DEV)/bin/$(SELF_SPRX) $< $@ --pad
+else
+$(BUILD)/obj_vsh/prx_param.o: src/vsh/prx_param.S
+	@mkdir -p $(BUILD)/obj_vsh
+	$(CC) -x assembler-with-cpp -c $< -o $@
+
+$(BUILD)/moonlight_xmb.elf: $(BUILD)/obj_vsh/moonlight_xmb.o $(BUILD)/obj_vsh/prx_param.o
+	$(CC) $^ -nostartfiles -nostdlib -Wl,-q -Wl,--no-toc-optimize -Wl,--no-undefined -T src/vsh/prx.ld -L$(PS3DEV)/ppu/lib -llv2 -lgcc -o $@
+
+# prx_image.py reads the unstripped -Wl,-q relocations. The relocation blob is
+# not a section, so the image is not ppu-stripped. sprxlinker is not run; the
+# loader binds any liblv2 imports from .lib.stub.
+$(VSH_SPRX): $(BUILD)/moonlight_xmb.elf
+	@mkdir -p $(BUILD)
+	python3 src/vsh/prx_image.py $< $(BUILD)/moonlight_xmb.mod.elf
+	$(PS3DEV)/bin/make_self $(BUILD)/moonlight_xmb.mod.elf $@
+endif
+
+# Launch stub. fself, not make_self_npdrm, so the SELF is not bound to MNLT00001.
+# sprxlinker runs first, as it does for the game's own fself.
+$(BUILD)/xmb_launch.unstripped.elf: src/vsh/xmb_launch.c
+	@mkdir -p $(BUILD)
+	$(CC) -mcpu=cell -mstrict-align -O2 -Wall -Wextra -Werror=implicit-function-declaration -I$(PS3DEV)/ppu/include -Wl,--no-undefined -o $@ $< -L$(PS3DEV)/ppu/lib -llv2 -lrt -lm
+
+$(BUILD)/xmb_launch.elf: $(BUILD)/xmb_launch.unstripped.elf
+	$(PS3DEV)/ppu/bin/ppu-strip $< -o $@
+	$(PS3DEV)/bin/sprxlinker $@
+
+$(LAUNCH_SELF): $(BUILD)/xmb_launch.elf
+	$(PS3DEV)/bin/fself $< $@
 
 # Build only Retail Release PKG
 pkg: $(OUT_PKG)
@@ -130,7 +200,7 @@ debugpkg: check_debug_deps $(OUT_DEBUG_PKG)
 	@echo "=========================================================="
 
 # 1: Standard Retail Release PKG Recipe
-$(OUT_PKG): $(TARGET).elf
+$(OUT_PKG): $(TARGET).elf $(VSH_SPRX) $(LAUNCH_SELF)
 	mkdir -p $(BUILD)/pkg/USRDIR
 	$(PS3DEV)/ppu/bin/ppu-strip $(TARGET).elf -o $(BUILD)/$(TARGET).elf
 	$(PS3DEV)/bin/sprxlinker $(BUILD)/$(TARGET).elf
@@ -139,10 +209,12 @@ $(OUT_PKG): $(TARGET).elf
 	$(PS3DEV)/bin/fself $(BUILD)/$(TARGET).elf $(BUILD)/$(TARGET).fake.self
 	$(PS3DEV)/bin/sfo --fromxml $(SFOXML) $(BUILD)/pkg/PARAM.SFO
 	cp $(ICON0) $(BUILD)/pkg/ICON0.PNG || true
+	cp $(VSH_SPRX) $(BUILD)/pkg/USRDIR/moonlight_xmb.sprx
+	cp $(LAUNCH_SELF) $(BUILD)/pkg/USRDIR/xmb_launch.self
 	$(PS3DEV)/bin/pkg --contentid $(CONTENTID) $(BUILD)/pkg/ $(OUT_PKG)
 
 # 2: Autonomous Debug & Profiler PKG Recipe
-$(OUT_DEBUG_PKG): $(TARGET_DEBUG).elf
+$(OUT_DEBUG_PKG): $(TARGET_DEBUG).elf $(VSH_SPRX) $(LAUNCH_SELF)
 	mkdir -p $(BUILD)/pkg_debug/USRDIR
 	cp $(TARGET_DEBUG).elf $(BUILD)/$(TARGET_DEBUG).unstripped.elf
 	$(PS3DEV)/ppu/bin/ppu-strip $(TARGET_DEBUG).elf -o $(BUILD)/$(TARGET_DEBUG).elf
@@ -152,6 +224,8 @@ $(OUT_DEBUG_PKG): $(TARGET_DEBUG).elf
 	$(PS3DEV)/bin/fself $(BUILD)/$(TARGET_DEBUG).elf $(BUILD)/$(TARGET_DEBUG).fake.self
 	$(PS3DEV)/bin/sfo --fromxml $(SFOXML_DEBUG) $(BUILD)/pkg_debug/PARAM.SFO
 	cp $(ICON0) $(BUILD)/pkg_debug/ICON0.PNG || true
+	cp $(VSH_SPRX) $(BUILD)/pkg_debug/USRDIR/moonlight_xmb.sprx
+	cp $(LAUNCH_SELF) $(BUILD)/pkg_debug/USRDIR/xmb_launch.self
 	$(PS3DEV)/bin/pkg --contentid $(CONTENTID) $(BUILD)/pkg_debug/ $(OUT_DEBUG_PKG)
 
 clean:
